@@ -1,6 +1,6 @@
 # Spec 051: re-pin duckdb to v2.0.1, with the family
 
-- **Status**: in progress
+- **Status**: implemented
 - **Date**: 2026-11-30
 - **Author**: the owner (2026-11-29): tresor, duckdb-acl, acl-otel and hugr-node move to DuckDB v2.0.1 in one step,
   then follow the 2.0 line's latest release, as community-extensions does.
@@ -43,3 +43,6 @@ Run on macOS:
 - the build: `library_version` v2.0.1 at 8d78114e90;
 - `test/sql/*`: 1421 assertions in 19 test cases; test-cpp: 4;
 - test-e2e, all PASS: a node bootstraps itself, the hugr type across processes, its identity through tresor.
+- On the PR: CI (linux_amd64, with the bootstrap e2e on the image), lint, and the release's dry run on linux_amd64 and
+  linux_arm64 (the image's e2e) green after the mssql re-pin; it had failed at configure before it. The distribution
+  build runs on main after the merge.
