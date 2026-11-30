@@ -1,6 +1,6 @@
 # Spec 050: tresor 0.2.0, with duckdb-acl and acl-otel on the re-tagged ext-common v0.17.0
 
-- **Status**: in progress
+- **Status**: implemented
 - **Date**: 2026-11-29
 - **Author**: the owner (2026-11-29): release tresor 0.2.0, then move the pins of duckdb-acl, acl-otel and hugr-node.
 
