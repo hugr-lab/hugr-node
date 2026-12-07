@@ -55,6 +55,10 @@ built-in acl_otel the OpenTelemetry SDK (its gRPC is the Flight door's), the lin
 httpfs and azure are linked into the node's duckdb until duckdb 2.0 (spec 006). duckdb-acl, tresor and acl-otel must carry the
 same duckdb-ext-common (tresor's and acl-otel's configure refuse otherwise).
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md): issues first for larger changes, and a signed CLA before a first merge.
+
 ## License
 
 Business Source License 1.1 - see [LICENSE](LICENSE). Production use is permitted except as a hosted or managed
