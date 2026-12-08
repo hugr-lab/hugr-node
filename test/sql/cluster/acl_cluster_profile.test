@@ -423,6 +423,30 @@ ACL ROLE "ops_cluster" CLUSTER SET acl_flight_ingest_idle = 600;
 statement ok
 ACL ROLE "ops_cluster" CLUSTER SET acl_node_admit_memory = 0.9;
 
+# spec 052: duckdb-acl 188's Flight message bound and 190's lineage ring are tuning; 190's audit queue and ring are
+# the audit's - a cluster admin who shrinks them drops events - so passthrough's, as acl_audit_level is
+statement ok
+ACL ROLE "ops_cluster" CLUSTER SET acl_flight_max_message_bytes = 33554432;
+
+statement ok
+ACL ROLE "ops_cluster" CLUSTER SET acl_lineage_buffer_bytes = 8388608;
+
+statement error
+ACL ROLE "ops_cluster" CLUSTER SET acl_audit_queue_bytes = 1;
+----
+<REGEX>:.*"acl_audit_queue_bytes" is not among the settings the cluster bundle sets.*passthrough scope's.*
+
+statement error
+ACL ROLE "ops_cluster" CLUSTER SET acl_audit_buffer_bytes = 1;
+----
+<REGEX>:.*"acl_audit_buffer_bytes" is not among the settings the cluster bundle sets.*passthrough scope's.*
+
+# spec 187 removed the stream reservation: the allowlist no longer names it, so it reads as any unknown setting
+statement error
+ACL ROLE "ops_cluster" CLUSTER SET acl_quack_stream_reserve_bytes = 1;
+----
+<REGEX>:.*acl_quack_stream_reserve_bytes.*
+
 
 statement error
 ACL ROLE "ops_cluster" CLUSTER SET http_proxy = 'x';
