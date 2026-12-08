@@ -3,7 +3,7 @@
 - **Status**: implemented
 - **Date**: 2026-12-08
 
-duckdb-acl moves from 0821b51 (spec 186) to 5447a80 (#350), its specs 187-200:
+duckdb-acl moves from 0821b51 (spec 186) to 6844da4 (#351), its specs 187-200:
 
 - 187-191: what a quack stream, a Flight ingest, acl's caches, its registries and the audit's queues hold, inside
   duckdb's buffer pool; no cache of acl's is the process's. `acl_quack_stream_reserve_bytes` is gone; new are
@@ -32,6 +32,9 @@ What it changes here:
   test failed: "registered after the first management statement was read") - found by this re-pin, fixed in
   duckdb-acl before its merge (the grammars are compiled when the load of the extension that loads acl ends, its
   `test_acl_module_after_core.cpp`).
+- 6844da4 (#351) adds a fix the DBeaver plugin's tests found after 4b: on a bound connection a management statement's
+  body (`CREATE VIRTUAL TABLE FUNCTION … AS SELECT …`) was judged by a parse the connection's grammar decided as the
+  role's own read, and refused.
 - Nothing here writes several statements under one prefix, nor `ROLE … CLAIMS`: the agent's bootstrap runs one
   statement per step, and the tests and e2e scripts likewise.
 - Schema stays v29, `min_reader` 28. Sources: duckdb-acl's `acl_sources.cmake` adds its new translation units; ext-common
