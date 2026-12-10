@@ -52,10 +52,16 @@
 # container (docker run --network host, its own user, tini as PID 1 - Linux only), and ASSETS_DIR=<release assets>
 # seeds the repository with every extension of the release - through scripts/publish_to_kista.sh, so kista's intake
 # checks each of them; the catalog's extension still comes from duckdb's core (spec 054).
+#
+# spec 055: NODE_CLI=<duckdb's own CLI> starts the node as the image does - the start script on that CLI, httpfs and
+# hugr_node loaded from a boot repository this run assembles (scripts/boot_repository.py: the build's hugr_node, or
+# the release's with ASSETS_DIR, and duckdb's own httpfs, re-signed with a key made for the run). NODE_IMAGE starts
+# the image on such a boot repository too.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 DUCKDB="${DUCKDB:-$ROOT/build/release/duckdb}"
 NODE_IMAGE="${NODE_IMAGE:-}"
+NODE_CLI="${NODE_CLI:-}"
 ASSETS_DIR="${ASSETS_DIR:-}"
 # spec 054: the release builds no third-party extension - the node installs the catalog's postgres_scanner from duckdb's
 # core repository; the operator's own CLI here loads duckdb's build of it too (PGEXT names another)
@@ -93,6 +99,9 @@ docker info >/dev/null 2>&1 || skip "docker is not running"
 if [ -n "$NODE_IMAGE" ]; then
 	docker image inspect "$NODE_IMAGE" >/dev/null 2>&1 || fail "no image $NODE_IMAGE"
 fi
+if [ -n "$NODE_CLI" ]; then
+	[ -x "$NODE_CLI" ] || fail "no duckdb CLI at $NODE_CLI (NODE_CLI)"
+fi
 [ -f "$ROOT/tresor/server/docker-compose.yml" ] || skip "no tresor submodule (git submodule update --init tresor)"
 for port in "$TS_PORT" "$REPO_PORT" "$CP_PORT" "$PG_PORT" "$FLIGHT_PORT" "$ORCH_PORT" "$IDP_PORT" "$FLIGHT_A_PORT" \
 	"$FLIGHT_B_PORT"; do
@@ -124,6 +133,15 @@ openssl req -newkey rsa:2048 -nodes -keyout "$TMP/tls.key" -out "$TMP/tls.csr" -
 printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\n' >"$TMP/san.cnf"
 openssl x509 -req -in "$TMP/tls.csr" -CA "$TMP/ca.pem" -CAkey "$TMP/ca.key" -CAcreateserial -out "$TMP/tls.crt" \
 	-days 1 -extfile "$TMP/san.cnf" 2>/dev/null
+# the node's HUGR_CA_FILE replaces the system roots (docs/node.md), and the node reaches duckdb's core too: this run's CA
+# and the system's roots (macOS refuses extensions.duckdb.org under the run's CA alone)
+cat "$TMP/ca.pem" >"$TMP/ca-bundle.pem"
+for roots in /etc/ssl/certs/ca-certificates.crt /etc/ssl/cert.pem; do
+	if [ -f "$roots" ]; then
+		cat "$roots" >>"$TMP/ca-bundle.pem"
+		break
+	fi
+done
 
 # --- Keycloak, and the node's key registered on its keynode client -------------------------------------------------
 echo "  Keycloak on 127.0.0.1:$KC_PORT"
@@ -317,16 +335,50 @@ python3 "$TMP/cp.py" "$TMP/bootstrap.json" "$TMP/tls.crt" "$TMP/tls.key" "$CP_PO
 CP_PID=$!
 for _ in $(seq 50); do curl -s -o /dev/null --cacert "$TMP/ca.pem" "https://127.0.0.1:$CP_PORT/" && break; sleep 0.1; done
 
+# --- spec 055: the boot repository - httpfs and hugr_node, re-signed with a key made for this run ----------------------
+NODE_PATH="$PATH"
+if [ -n "$NODE_CLI" ] || [ -n "$NODE_IMAGE" ]; then
+	boot_node="$ROOT/build/release/extension/hugr_node/hugr_node.duckdb_extension"
+	[ -z "$ASSETS_DIR" ] || boot_node="$ASSETS_DIR/hugr_node.duckdb_extension"
+	[ -f "$boot_node" ] || fail "no hugr_node loadable at $boot_node for the boot repository"
+	openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$TMP/boot-key.pem" 2>/dev/null
+	python3 "$ROOT/scripts/boot_repository.py" "$TMP/boot" "$TMP/boot-key.pem" "$boot_node" --httpfs |
+		sed 's/^/  /' || fail "the boot repository was not assembled"
+	rm -f "$TMP/boot-key.pem"
+	if [ -n "$NODE_CLI" ]; then
+		mkdir -p "$TMP/node-bin" && ln -sf "$NODE_CLI" "$TMP/node-bin/duckdb"
+		NODE_PATH="$TMP/node-bin:$PATH"
+		# a boot repository whose discovery document names another key: httpfs is refused, the node does not start
+		cp -R "$TMP/boot" "$TMP/boot-other" && mkdir -p "$TMP/other-home"
+		openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$TMP/other-key.pem" 2>/dev/null
+		printf '{"version": 1, "signature_keys": ["%s"]}' \
+			"$(openssl rsa -in "$TMP/other-key.pem" -pubout -outform DER 2>/dev/null | base64 | tr -d '\n')" \
+			>"$TMP/boot-other/.well-known/duckdb-extension-repo.json"
+		if env -i PATH="$NODE_PATH" HOME="$TMP/other-home" HUGR_BOOT_DIR="$TMP/boot-other" \
+			sh "$ROOT/docker/hugr-node-start" >"$TMP/other.log" 2>&1; then
+			fail "a boot repository naming another key started the node"
+		fi
+		grep -q "doesn't have a valid signature" "$TMP/other.log" || {
+			cat "$TMP/other.log" >&2
+			fail "a boot repository naming another key was not refused for httpfs's signature"
+		}
+		echo "ok: a boot repository whose discovery document names another key refuses httpfs - the node does not start"
+	fi
+fi
+
 # --- the node: nothing but its environment ---------------------------------------------------------------------------
-node_env=(env -i PATH="$PATH" HOME="$TMP/node-home"
+node_env=(env -i PATH="$NODE_PATH" HOME="$TMP/node-home" HUGR_BOOT_DIR="$TMP/boot"
 	HUGR_TRESOR="$TS_HOST" HUGR_TRESOR_INSECURE_HTTP=1 HUGR_IDENTITY_ISSUER="$ISSUER" HUGR_IDENTITY_CLIENT_ID=keynode
 	HUGR_IDENTITY_PRIVATE_KEY_FILE="$TMP/node-key.pem" HUGR_CONTROL_PLANE="https://127.0.0.1:$CP_PORT"
-	HUGR_CA_FILE="$TMP/ca.pem" HUGR_FLIGHT="grpc://localhost:$FLIGHT_PORT" HUGR_DRAIN_DEADLINE=5)
+	HUGR_CA_FILE="$TMP/ca-bundle.pem" HUGR_FLIGHT="grpc://localhost:$FLIGHT_PORT" HUGR_DRAIN_DEADLINE=5)
+# spec 055: the image's start on duckdb's own CLI, or the build's CLI with hugr_node linked in
+node_cmd=("$DUCKDB" -no-agent -c "PRAGMA hugr_node_run")
+[ -z "$NODE_CLI" ] || node_cmd=(sh "$ROOT/docker/hugr-node-start")
 port_open() { (exec 3<>"/dev/tcp/127.0.0.1/$FLIGHT_PORT") 2>/dev/null; }
 start_node() { # <log>
 	mkdir -p "$TMP/node-home"
 	if [ -z "$NODE_IMAGE" ]; then
-		"${node_env[@]}" "$DUCKDB" -no-agent -c "PRAGMA hugr_node_run" >"$1" 2>&1 &
+		"${node_env[@]}" "${node_cmd[@]}" >"$1" 2>&1 &
 		NODE_PID=$!
 		return
 	fi
@@ -337,7 +389,7 @@ start_node() { # <log>
 	for kv in "${node_env[@]}"; do
 		case "$kv" in HUGR_*) docker_env+=(-e "$kv") ;; esac
 	done
-	chmod 750 "$TMP" && chmod 640 "$TMP/ca.pem" "$TMP/node-key.pem"
+	chmod 750 "$TMP" && chmod 640 "$TMP/ca.pem" "$TMP/ca-bundle.pem" "$TMP/node-key.pem"
 	NODE_CONTAINER="hugr-node-e2e-$$-$RANDOM"
 	docker run --rm --name "$NODE_CONTAINER" --network host --group-add "$(id -g)" -v "$TMP:$TMP:ro" \
 		"${docker_env[@]}" "$NODE_IMAGE" >"$1" 2>&1 &
@@ -524,12 +576,11 @@ for _ in $(seq 50); do curl -s -o /dev/null --cacert "$TMP/ca.pem" "https://127.
 start_orchestrated_node() { # <a|b> <flight port> <log>
 	mkdir -p "$TMP/node-home-$1" "$TMP/spill-$1"
 	local env_vars=(HUGR_ORCHESTRATOR="https://127.0.0.1:$ORCH_PORT" HUGR_ORCHESTRATOR_TOKEN_FILE="$TMP/orch-token-$1"
-		HUGR_TRESOR_INSECURE_HTTP=1 HUGR_IDENTITY_PRIVATE_KEY_FILE="$TMP/node-key.pem" HUGR_CA_FILE="$TMP/ca.pem"
+		HUGR_TRESOR_INSECURE_HTTP=1 HUGR_IDENTITY_PRIVATE_KEY_FILE="$TMP/node-key.pem" HUGR_CA_FILE="$TMP/ca-bundle.pem"
 		HUGR_FLIGHT="grpc://localhost:$2" HUGR_DRAIN_DEADLINE=5 HUGR_POD_MEMORY=4294967296 HUGR_POD_CPU=2
-		HUGR_TEMP_DIRECTORY="$TMP/spill-$1" HUGR_TEMP_SIZE=1GiB)
+		HUGR_TEMP_DIRECTORY="$TMP/spill-$1" HUGR_TEMP_SIZE=1GiB HUGR_BOOT_DIR="$TMP/boot")
 	if [ -z "$NODE_IMAGE" ]; then
-		env -i PATH="$PATH" HOME="$TMP/node-home-$1" "${env_vars[@]}" "$DUCKDB" -no-agent -c "PRAGMA hugr_node_run" \
-			>"$3" 2>&1 &
+		env -i PATH="$NODE_PATH" HOME="$TMP/node-home-$1" "${env_vars[@]}" "${node_cmd[@]}" >"$3" 2>&1 &
 		eval "NODE_$(echo "$1" | tr a-z A-Z)_PID=$!"
 		return
 	fi

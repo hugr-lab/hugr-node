@@ -111,9 +111,11 @@ jobs:
         run: |
           manifest="dist/${{ matrix.platform }}/manifest.json"
           duckdb_version="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["duckdb_version"])' "$manifest")"
+          # spec 055: duckdb's own CLI at the release's duckdb version (the Dockerfile checks its digest) and the start
+          # script; hugr_node comes from the node's boot repository, never from the image
           docker build -f docker/Dockerfile -t "hugr-node:${{ matrix.arch }}" \
             --build-arg VERSION="${GITHUB_REF_NAME}" --build-arg REVISION="${GITHUB_SHA}" \
-            --build-arg DUCKDB_VERSION="$duckdb_version" "dist/${{ matrix.platform }}"
+            --build-arg DUCKDB_VERSION="$duckdb_version" docker
 
       # --- the gate: amd64 bootstraps the image itself, against a repository seeded with this release's extensions ---
       - name: tresor-server (its main)
@@ -138,14 +140,22 @@ jobs:
           grep -q '^PASS: a node bootstraps itself' e2e.log
           grep -q '^  published hugr_node' e2e.log
 
+      # spec 055: the image's duckdb loads this release's hugr_node and duckdb's httpfs from a boot repository, with
+      # unsigned extensions off (a key made for the check signs them)
       - name: The image answers
         if: matrix.arch == 'arm64'
         run: |
-          got="$(docker run --rm --entrypoint /usr/local/bin/duckdb "hugr-node:${{ matrix.arch }}" -noheader -csv \
-            -c "SELECT string_agg(extension_name, ',' ORDER BY extension_name) FROM duckdb_extensions()
-                WHERE loaded AND extension_name IN ('hugr_node', 'httpfs', 'azure', 'icu')")"
-          echo "linked: $got"
-          [ "$got" = '"azure,httpfs,hugr_node,icu"' ]
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out boot-key.pem 2>/dev/null
+          python3 scripts/boot_repository.py boot "boot-key.pem" "dist/${{ matrix.platform }}/hugr_node.duckdb_extension" --httpfs
+          rm boot-key.pem && chmod -R a+rX boot
+          got="$(docker run --rm -v "$PWD/boot:/var/lib/hugr-node/boot:ro" --entrypoint duckdb "hugr-node:${{ matrix.arch }}" \
+            -noheader -csv -c "SET allow_extension_repositories = 'allowed';
+                CREATE EXTENSION REPOSITORY boot WITH PREFIX '/var/lib/hugr-node/boot';
+                INSTALL httpfs FROM boot; LOAD httpfs FROM boot; INSTALL hugr_node FROM boot; LOAD hugr_node FROM boot;
+                SELECT string_agg(extension_name, ',' ORDER BY extension_name) FROM duckdb_extensions()
+                WHERE loaded AND extension_name IN ('hugr_node', 'httpfs')")"
+          echo "loaded: $got"
+          [ "$(echo "$got" | tail -1)" = '"httpfs,hugr_node"' ]
 
       - uses: actions/upload-artifact@v7
         with:
