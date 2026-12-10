@@ -45,7 +45,7 @@ configuration. A new version is a roll, with no image to rebuild. tresor, acl an
 
 0. **Hardening**: the settings of today's step 1 (`secret_directory`, autoinstall and autoload off, the CA, the
    server certificate check). These are duckdb settings only, applied before anything uses the secret manager.
-1. **httpfs from a local repository** (`boot`):
+1. **httpfs from a local repository** (`boot` - a folder the pod is given, or that the start fills):
    - The start script asks the CLI for its duckdb version and platform (`library_version`, `platform`).
    - It downloads from `HUGR_HTTPFS_REPOSITORY` (an https URL), with `curl` trusting `HUGR_CA_FILE`:
      - the repository's discovery document, into `<boot>/.well-known/duckdb-extension-repo.json`;
@@ -93,17 +93,18 @@ writes it:
   start script - and nothing else (the owner, 2026-12-10: no extension is put into the image). azure, which mssql's
   `azure` secret type needs, comes like any other extension: in the catalog's list or a profile item.
 
-### The static repository (until kista)
+### The boot repository (until kista)
 
-- hugr-node's GitHub Pages, `https://hugr-lab.github.io/hugr-node/`, laid out as duckdb's repositories are:
-  `<name>/<version>/<duckdb>/<platform>/<name>.duckdb_extension.gz`, and the unversioned
-  `<duckdb>/<platform>/<name>.duckdb_extension.gz` for the latest.
-- It serves `hugr_node` (each release) and httpfs (duckdb's build for the pinned duckdb, as duckdb publishes it).
-- Its discovery document lists the keys that sign them: hugr-lab's key (the release signs `hugr_node` with it - the
-  private key in the repository's secrets) and duckdb's own keys, so duckdb's httpfs is served unchanged and verified
-  by duckdb's signature (`signature_keys` is a list).
-- The release publishes to it after the image has answered; a node's `HUGR_HTTPFS_REPOSITORY` and
-  `HUGR_NODE_REPOSITORY` default to it.
+- A folder in duckdb's repository layout, assembled by `scripts/boot_repository.py <out> <key> <extension>...
+  [--httpfs]`: `hugr_node` (and any other extension given), and duckdb's own httpfs for their duckdb and platform -
+  every one re-signed with the one key (the owner, 2026-12-10), so the folder's discovery document lists that key alone.
+  It lays each out twice: at its version and as the latest.
+- For now it is a local folder handed to the node (a volume of the pod, or the image of a test); nothing is published.
+  The same layout served over https - the orchestrator, kista - is the next step, with the start's `curl` filling the
+  folder from it.
+- Checked on duckdb's own v2.0.1 CLI for linux_arm64 with `allow_unsigned_extensions` off: `CREATE EXTENSION REPOSITORY
+  boot WITH PREFIX '<folder>'` reads the key from the folder's discovery document, and httpfs and `hugr_node` (the
+  release's build, f530acb) install and load from it; acl's policy, a role's read and a refusal work.
 
 ### Open
 
