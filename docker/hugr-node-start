@@ -1,0 +1,68 @@
+#!/bin/sh
+# Spec 055: a node's start on duckdb's own CLI. Before anything is read from a network the node hardens itself and
+# loads httpfs from its boot repository - a local folder in duckdb's repository layout whose discovery document lists
+# the key that signs what it holds (scripts/boot_repository.py) - then creates the repositories its pod names, installs
+# hugr_node from one of them and runs the bootstrap (tresor, the document, the catalog, the profile, the doors).
+#
+#   HUGR_BOOT_DIR         the boot repository (default /var/lib/hugr-node/boot): httpfs, and hugr_node when no other
+#                         repository serves it
+#   HUGR_HTTPFS_VERSION   httpfs's version there (default: the latest the folder holds)
+#   HUGR_REPOSITORIES     more repositories, `name=https://prefix` separated by commas - their keys by discovery
+#   HUGR_NODE_REPOSITORY  where hugr_node comes from (default boot)
+#   HUGR_NODE_VERSION     its version (default: the latest there)
+#   HUGR_CA_FILE          the platform's CA bundle (as the bootstrap reads it)
+# A new version of httpfs or hugr_node is a new start: duckdb cannot reload an extension it loaded.
+set -eu
+
+boot="${HUGR_BOOT_DIR:-/var/lib/hugr-node/boot}"
+if [ ! -f "$boot/.well-known/duckdb-extension-repo.json" ]; then
+	echo "hugr-node: no boot repository at $boot (HUGR_BOOT_DIR): its .well-known/duckdb-extension-repo.json is missing" >&2
+	exit 1
+fi
+quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/''/g")"; }
+plain() {
+	case "$1" in
+	'' | *[!A-Za-z0-9_]*)
+		echo "hugr-node: \"$1\" is not a repository name (letters, digits, _)" >&2
+		exit 1
+		;;
+	esac
+}
+version() { if [ -n "$1" ]; then printf ' VERSION %s' "$(quote "$1")"; fi; }
+
+sql="${HOME:-/tmp}/hugr-node-start.sql"
+{
+	# the hardening that must come before anything uses the secret manager or reads a repository (spec 053/055)
+	echo "SET GLOBAL secret_directory = '/dev/null/hugr-node-keeps-no-secrets';"
+	echo "SET GLOBAL allow_extension_repositories = 'allowed';"
+	echo "SET GLOBAL autoinstall_known_extensions = false;"
+	echo "SET GLOBAL autoload_known_extensions = false;"
+	# OR REPLACE: duckdb keeps a repository in HOME, and a restarted container keeps its emptyDir; every start reads the
+	# keys again
+	echo "CREATE OR REPLACE EXTENSION REPOSITORY boot WITH PREFIX $(quote "$boot");"
+	echo "INSTALL httpfs FROM boot$(version "${HUGR_HTTPFS_VERSION:-}");"
+	echo "LOAD httpfs FROM boot;"
+	echo "SET GLOBAL enable_server_cert_verification = true;"
+	if [ -n "${HUGR_CA_FILE:-}" ]; then
+		echo "SET GLOBAL ca_cert_file = $(quote "$HUGR_CA_FILE");"
+	fi
+	if [ -n "${HUGR_REPOSITORIES:-}" ]; then
+		old_ifs="$IFS"
+		IFS=','
+		for entry in $HUGR_REPOSITORIES; do
+			name="${entry%%=*}"
+			prefix="${entry#*=}"
+			plain "$name"
+			echo "CREATE OR REPLACE EXTENSION REPOSITORY $name WITH PREFIX $(quote "$prefix");"
+		done
+		IFS="$old_ifs"
+	fi
+	node_repository="${HUGR_NODE_REPOSITORY:-boot}"
+	plain "$node_repository"
+	echo "INSTALL hugr_node FROM $node_repository$(version "${HUGR_NODE_VERSION:-}");"
+	echo "LOAD hugr_node FROM $node_repository;"
+	echo "PRAGMA hugr_node_run;"
+} >"$sql"
+
+# duckdb's own CLI, the one on PATH (the image's /usr/local/bin/duckdb)
+exec duckdb -no-agent -bail -f "$sql"

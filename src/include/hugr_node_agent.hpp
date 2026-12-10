@@ -87,10 +87,13 @@ struct BootstrapDocument {
 	string repository_prefix;
 	//! version 2 names the catalog's secret only: its type (and so the extension) is the secret's, read at the run
 	string catalog_type, catalog_extension, catalog_path, catalog_secret, catalog_schema = "acl";
-	//! spec 054: where the catalog's extension is installed from - duckdb's own repository by default (core;
-	//! community for mssql), or the one the document names - and its version when the document names one: the
-	//! profile is in the catalog, so the document alone says what the catalog's scanner is
-	string catalog_repository, catalog_version;
+	//! spec 055: the extensions the catalog needs, in order, each installed and loaded before it is attached - the
+	//! profile is in the catalog, so the document alone says what reads it. Without a list, the type's scanner from
+	//! duckdb's own repository (spec 054: core; community for mssql)
+	struct CatalogExtension {
+		string name, repository, version;
+	};
+	vector<CatalogExtension> catalog_extensions;
 	//! version 2: the node's label (its pod's name - duckdb-acl spec 134 acl_node_label), tresor and the node's
 	//! identity in the IdP, the heartbeat's interval
 	string node_label;

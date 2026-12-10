@@ -5,19 +5,18 @@
 
 ## Summary
 
-The node's image becomes duckdb's own CLI (the official v2.0.1 build), tini, curl and a start script. Nothing of ours is
+The node's image becomes duckdb's own CLI (the official v2.0.1 build), tini and a start script. Nothing of ours is
 built into the binary. At start the node:
 
 1. hardens itself;
-2. loads httpfs from a local repository its start script fills with `curl`: the repository's discovery document and
-   the httpfs build;
+2. loads httpfs from its boot repository: a local folder in duckdb's repository layout, with its discovery document;
 3. creates the external repositories its pod names - as many as the platform has, not only kista;
 4. installs and loads `hugr_node` from one of them;
 5. runs the bootstrap as today: tresor, the bootstrap document, the catalog's scanner, the catalog, the profile, the
    lock, the doors.
 
-The versions of httpfs and `hugr_node` come from the pod's environment, which the operator writes from the platform's
-configuration. A new version is a roll, with no image to rebuild. tresor, acl and acl_otel stay inside `hugr_node`
+The versions of httpfs and `hugr_node` are the boot repository's (or the pod's environment names them), which the
+operator gives the pod from the platform's configuration. A new version is a roll, with no image to rebuild. tresor, acl and acl_otel stay inside `hugr_node`
 (the owner, 2026-12-10: tresor is mandatory).
 
 ## Problem
@@ -45,23 +44,24 @@ configuration. A new version is a roll, with no image to rebuild. tresor, acl an
 
 0. **Hardening**: the settings of today's step 1 (`secret_directory`, autoinstall and autoload off, the CA, the
    server certificate check). These are duckdb settings only, applied before anything uses the secret manager.
-1. **httpfs from a local repository** (`boot` - a folder the pod is given, or that the start fills):
-   - The start script asks the CLI for its duckdb version and platform (`library_version`, `platform`).
-   - It downloads from `HUGR_HTTPFS_REPOSITORY` (an https URL), with `curl` trusting `HUGR_CA_FILE`:
-     - the repository's discovery document, into `<boot>/.well-known/duckdb-extension-repo.json`;
-     - httpfs, at `<repo>/httpfs/<HUGR_HTTPFS_VERSION>/<duckdb>/<platform>/httpfs.duckdb_extension.gz` when the
-       version is named, else at `<repo>/<duckdb>/<platform>/httpfs.duckdb_extension.gz`, laid out the same under
-       `<boot>`.
-   - Then: `CREATE EXTENSION REPOSITORY boot WITH PREFIX '<boot>'` (keys read from the local discovery document), and
-     `INSTALL httpfs FROM boot [VERSION …]`, `LOAD httpfs FROM boot`.
-   - Rotation stays the discovery document's: every start fetches it again. Unsigned extensions stay off.
+1. **httpfs from the boot repository**: a folder the pod is given (`HUGR_BOOT_DIR`, default
+   `/var/lib/hugr-node/boot`) holding the discovery document and httpfs - and `hugr_node` - in duckdb's layout.
+   `CREATE OR REPLACE EXTENSION REPOSITORY boot WITH PREFIX '<boot>'` reads the keys from the folder's discovery
+   document (OR REPLACE: duckdb keeps a repository in HOME, which a restarted container keeps), then
+   `INSTALL httpfs FROM boot [VERSION '<HUGR_HTTPFS_VERSION>']`, `LOAD httpfs FROM boot`. Unsigned extensions stay off.
+   - Rotation is the folder's: a new folder (a new key, a new build) is a new start.
+   - Later (the orchestrator, kista): the start fills the folder with `curl` from an https repository - its discovery
+     document and the builds - so the keys rotate by that repository's discovery.
 2. **External repositories**: `HUGR_REPOSITORIES` lists them as `name=https://prefix`. Each is
    `CREATE EXTENSION REPOSITORY <name> WITH PREFIX '<prefix>'`, with keys by discovery, now over httpfs.
 3. **hugr_node**: `INSTALL hugr_node FROM <HUGR_NODE_REPOSITORY> [VERSION '<HUGR_NODE_VERSION>']`,
    `LOAD hugr_node FROM <…>`.
-4. **`PRAGMA hugr_node_run`**: today's steps from tresor on. The bootstrap document's repository becomes one more
-   repository, created only if the environment did not create it. The catalog's scanner and the profile's
-   extensions install from any of the created repositories, or from `core` / `community` (spec 054).
+4. **`PRAGMA hugr_node_run`**: today's steps from tresor on. The bootstrap document's repository stays one more
+   repository (`CREATE OR REPLACE`: it replaces one of its name the environment created). The catalog's extensions and
+   the profile's install from any of the created repositories, or from `core` / `community` (spec 054).
+   - The start script sets `secret_directory` first - an `INSTALL` from an https repository uses the secret manager,
+     after which duckdb refuses the setting even at the same value - and the agent's hardening skips it when it is
+     already the node's (`SecretManager::PersistentSecretPath()`).
 
 An extension already loaded cannot be reloaded in a running process, so a new version of httpfs or `hugr_node` - like
 a profile's `UPDATE EXTENSION` (restart class) - takes effect at the node's next start; the operator rolls the groups.
@@ -87,10 +87,11 @@ writes it:
 
 ### What the release builds
 
-- `hugr_node` as a loadable for duckdb's own CLI, built the way community extensions are (extension-ci-tools: the
-  toolchain and ABI of duckdb's own builds), for linux_amd64 and linux_arm64.
-- The image: duckdb's own CLI at the pinned version (its release asset, checked against its checksum), tini, curl, the
-  start script - and nothing else (the owner, 2026-12-10: no extension is put into the image). azure, which mssql's
+- `hugr_node` as a loadable for duckdb's own CLI, for linux_amd64 and linux_arm64 - the release's build as it is: its
+  linux_arm64 loadable (f530acb) loads into duckdb's own v2.0.1 CLI and serves acl's policy (checked 2026-12-10), so
+  extension-ci-tools' toolchain is not needed for now.
+- The image: duckdb's own CLI at the pinned version (its release asset, checked against the digest duckdb's release
+  lists, `docker/Dockerfile`), tini, the start script (`docker/hugr-node-start`) - and nothing else (the owner, 2026-12-10: no extension is put into the image). azure, which mssql's
   `azure` secret type needs, comes like any other extension: in the catalog's list or a profile item.
 
 ### The boot repository (until kista)
@@ -108,22 +109,32 @@ writes it:
 
 ### Open
 
-- The operator: the pod's environment (`HUGR_REPOSITORIES`, `HUGR_HTTPFS_REPOSITORY`/`_VERSION`,
-  `HUGR_NODE_REPOSITORY`/`_VERSION`) from the HugrPlatform resource - hugr-platform's side.
+- The operator: the pod's boot repository (a volume) and environment (`HUGR_BOOT_DIR`, `HUGR_REPOSITORIES`,
+  `HUGR_HTTPFS_VERSION`, `HUGR_NODE_REPOSITORY`/`_VERSION`) from the HugrPlatform resource, and the document's
+  `catalog.extensions` - hugr-platform's side.
+- The boot repository served over https (the orchestrator, then kista) and the start's `curl` filling the folder.
+- The release's signing key for `hugr_node` once a repository of ours serves it.
 
 ## Security
 
-- The image carries no key and no extension. Every extension is signed by a key its repository publishes in its
-  discovery document, read over TLS from the platform's CA at every start. httpfs's is read with `curl` before httpfs
-  exists, the rest by duckdb. Unsigned extensions stay off.
-- The hardening precedes every download.
+- The image carries no key and no extension; its duckdb is checked against the digest duckdb's release lists. Every
+  extension is signed by a key its repository's discovery document names: the boot repository's is the folder's own
+  (its key re-signs what it holds), the others' are read over TLS from the platform's CA at every start. Unsigned
+  extensions stay off.
+- The hardening precedes every install.
 
 ## Testing
 
-- The bootstrap e2e on the new image: a kista (or a static repository) with a discovery document, httpfs and
-  `hugr_node`; the node starts with no egress but that repository.
-- A wrong key in the discovery document refuses httpfs, and the node does not start.
-- Rolling to another `HUGR_HTTPFS_VERSION` brings that build.
+- `test/sql/agent/hugr_node_bootstrap.test`: the list's statements in order before the attach, a default repository
+  for an entry without one, a version 2 document's list, the refusals (a version, a repository, a nameless entry, not
+  a list).
+- The bootstrap e2e: `NODE_CLI=<duckdb's own CLI>` starts the node through the start script on a boot repository the run
+  assembles (`scripts/boot_repository.py`, a key made for the run); `NODE_IMAGE` the image on one. The release runs it
+  on the image (amd64), and checks the arm64 image loads the release's `hugr_node` and httpfs from one.
+- A boot repository whose discovery document names another key refuses httpfs, and the node does not start (the e2e,
+  with `NODE_CLI`).
+- The e2e's nodes trust a bundle - the run's CA and the system's roots - as `HUGR_CA_FILE` must for a node that reaches
+  duckdb's `core`: macOS refuses extensions.duckdb.org under the run's CA alone.
 
 ## Alternatives considered
 

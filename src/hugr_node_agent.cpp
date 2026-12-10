@@ -31,6 +31,7 @@
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/http/http_util.hpp"
+#include "duckdb/main/secret/secret_manager.hpp"
 #include "yyjson.hpp"
 
 #include <algorithm>
@@ -536,8 +537,35 @@ BootstrapDocument BootstrapDocument::Parse(const string &json) {
 	}
 	// version 2: the reserved secret's own type is the catalog's (the owner, 2026-10-17), read at the run
 	out.catalog_secret = StrField(catalog, "secret");
-	out.catalog_repository = StrField(catalog, "repository");
-	out.catalog_version = StrField(catalog, "version");
+	auto extensions = yyjson_obj_get(catalog, "extensions");
+	if (extensions && !yyjson_is_null(extensions)) {
+		if (!yyjson_is_arr(extensions)) {
+			throw InvalidInputException("hugr_node: the bootstrap document's catalog extensions are a list");
+		}
+		size_t idx, max;
+		yyjson_val *item;
+		yyjson_arr_foreach(extensions, idx, max, item) {
+			if (!yyjson_is_obj(item)) {
+				throw InvalidInputException("hugr_node: the bootstrap document's catalog extensions are objects - "
+				                            "{\"name\", \"repository\", \"version\"}");
+			}
+			BootstrapDocument::CatalogExtension extension {StrField(item, "name"), StrField(item, "repository"),
+			                                               StrField(item, "version")};
+			if (extension.name.empty()) {
+				throw InvalidInputException("hugr_node: a catalog extension of the bootstrap document has no name");
+			}
+			RequirePlainName(extension.name, "catalog extension");
+			RequirePlainName(extension.repository, "catalog extension's repository");
+			for (auto c : extension.version) {
+				if (!(StringUtil::CharacterIsAlphaNumeric(c) || c == '.' || c == '-' || c == '_')) {
+					throw InvalidInputException(
+					    "hugr_node: the bootstrap document's catalog extension version \"%s\" is not a version",
+					    extension.version);
+				}
+			}
+			out.catalog_extensions.push_back(std::move(extension));
+		}
+	}
 	auto schema = StrField(catalog, "schema");
 	if (!schema.empty()) {
 		out.catalog_schema = schema;
@@ -559,13 +587,6 @@ BootstrapDocument BootstrapDocument::Parse(const string &json) {
 	}
 	RequirePlainName(out.catalog_type, "catalog type");
 	RequirePlainName(out.catalog_extension, "catalog extension");
-	RequirePlainName(out.catalog_repository, "catalog repository");
-	for (auto c : out.catalog_version) {
-		if (!(StringUtil::CharacterIsAlphaNumeric(c) || c == '.' || c == '-' || c == '_')) {
-			throw InvalidInputException("hugr_node: the bootstrap document's catalog version \"%s\" is not a version",
-			                            out.catalog_version);
-		}
-	}
 	return out;
 }
 
@@ -653,35 +674,47 @@ string DocumentFetchNote(const AgentEnvironment &env) {
 //! spec 010: what to set where an extension a secret type needs is the catalog's
 const char *CATALOG_TYPE_NOTE = "<the secret's type>";
 
-//! spec 054: the repository the catalog's extension comes from - the document's, else duckdb's own: mssql is a
-//! community extension, the other scanners are core's
-string CatalogRepository(const BootstrapDocument &doc, const string &extension) {
-	if (!doc.catalog_repository.empty()) {
-		return doc.catalog_repository;
-	}
+//! spec 054: duckdb's own repository for a catalog's scanner the document does not list - mssql is a community
+//! extension, the other scanners are core's
+string DefaultRepository(const string &extension) {
 	return StringUtil::CIEquals(extension, "mssql") ? "community" : "core";
 }
 
-vector<PlanStep> RepositoryAndCatalogSteps(const BootstrapDocument &doc) {
-	vector<PlanStep> steps;
+vector<PlanStep> RepositorySteps(const BootstrapDocument &doc) {
 	// OR REPLACE: a restarted container keeps its emptyDir, and every start reads the keys again (rotation is the
 	// discovery document's, design/017 item 15)
-	steps.push_back({"4 repository", "CREATE OR REPLACE EXTENSION REPOSITORY " + Ident(doc.repository_name) +
-	                                     " WITH PREFIX " + Quoted(doc.repository_prefix)});
-	if (doc.catalog_type.empty()) {
-		// spec 010 (version 2): the reserved secret's own type is the catalog's - read from tresor's descriptor at the
-		// run, and its extension installed from the repository when the build does not link it
-		steps.push_back({"5 policy catalog", "-- the catalog's type: the type of secret " + Quoted(doc.catalog_secret) +
-		                                         " in duckdb_secrets(), its extension from " +
-		                                         (doc.catalog_repository.empty() ? string("duckdb's repository")
-		                                                                         : Ident(doc.catalog_repository))});
+	return {{"4 repository", "CREATE OR REPLACE EXTENSION REPOSITORY " + Ident(doc.repository_name) + " WITH PREFIX " +
+	                             Quoted(doc.repository_prefix)}};
+}
+
+//! spec 055: the catalog's extensions - the document's list in its order, else (spec 054) the type's scanner from
+//! duckdb's own repository; for a version 2 document without a list, the scanner is known only once the secret's
+//! type is read (ResolveCatalogType)
+vector<PlanStep> CatalogExtensionSteps(const BootstrapDocument &doc) {
+	vector<PlanStep> steps;
+	auto add = [&](const string &name, const string &repository, const string &version) {
+		steps.push_back({"5 policy catalog", "INSTALL " + Ident(name) + " FROM " + Ident(repository) +
+		                                         (version.empty() ? string() : " VERSION " + Quoted(version))});
+		steps.push_back({"5 policy catalog", "LOAD " + Ident(name) + " FROM " + Ident(repository)});
+	};
+	if (!doc.catalog_extensions.empty()) {
+		for (auto &extension : doc.catalog_extensions) {
+			add(extension.name, extension.repository.empty() ? DefaultRepository(extension.name) : extension.repository,
+			    extension.version);
+		}
 	} else if (!doc.catalog_extension.empty()) {
-		auto repository = CatalogRepository(doc, doc.catalog_extension);
-		steps.push_back({"5 policy catalog",
-		                 "INSTALL " + Ident(doc.catalog_extension) + " FROM " + Ident(repository) +
-		                     (doc.catalog_version.empty() ? string() : " VERSION " + Quoted(doc.catalog_version))});
-		steps.push_back({"5 policy catalog", "LOAD " + Ident(doc.catalog_extension) + " FROM " + Ident(repository)});
+		add(doc.catalog_extension, DefaultRepository(doc.catalog_extension), string());
+	} else if (doc.catalog_type.empty()) {
+		// spec 010 (version 2): the reserved secret's own type is the catalog's - read from tresor's descriptor at the
+		// run, and its extension installed from duckdb's own repository
+		steps.push_back({"5 policy catalog", "-- the catalog's type: the type of secret " + Quoted(doc.catalog_secret) +
+		                                         " in duckdb_secrets(), its extension from duckdb's repository"});
 	}
+	return steps;
+}
+
+vector<PlanStep> CatalogAttachSteps(const BootstrapDocument &doc) {
+	vector<PlanStep> steps;
 	steps.push_back({"5 policy catalog", "ATTACH " + Quoted(doc.catalog_path) + " AS " + POLICY_ALIAS + " (TYPE " +
 	                                         (doc.catalog_type.empty() ? string(CATALOG_TYPE_NOTE) : doc.catalog_type) +
 	                                         ", SECRET " + Ident(doc.catalog_secret) + ")"});
@@ -870,8 +903,10 @@ vector<PlanStep> BootstrapPlan(const AgentEnvironment &env_p, const BootstrapDoc
 		}
 		plan.push_back({"3 bootstrap document", DocumentFetchSql(env)});
 	}
-	for (auto &step : RepositoryAndCatalogSteps(document)) {
-		plan.push_back(step);
+	for (auto steps : {RepositorySteps(document), CatalogExtensionSteps(document), CatalogAttachSteps(document)}) {
+		for (auto &step : steps) {
+			plan.push_back(step);
+		}
 	}
 	if (document.has_first_policy) {
 		plan.push_back({"5 policy catalog", "-- init only while the database holds no schema: " +
@@ -1370,8 +1405,9 @@ void ResolveCatalogType(DatabaseInstance &db, BootstrapDocument &document) {
 	}
 	document.catalog_type = StringUtil::Lower(type);
 	auto extension = acl::ClusterExtensionOfType(document.catalog_type);
-	// a build that links the type's extension has it loaded already: INSTALL from the repository only otherwise
-	if (!extension.empty()) {
+	// spec 055: the document's list says what reads the catalog; without one, the type's scanner - unless it is loaded
+	// already (a build that links it)
+	if (!extension.empty() && document.catalog_extensions.empty()) {
 		auto loaded =
 		    RunStep(db, "5 policy catalog",
 		            "SELECT count(*) FROM duckdb_extensions() WHERE loaded AND extension_name = " + Quoted(extension));
@@ -1707,8 +1743,15 @@ bool ScaleDownOf(const OrchestratorAnswer &answer) {
 //! spec 017: the catalog as this build judges it (acl_catalog_schema(), its fields by name - `catalog` is reported as
 //! `schema`), its type, and the extension the node installed from the repository for it ('' when its build links it)
 string CatalogStateJson(acl::PolicyStore &store, const BootstrapDocument &document) {
-	string out = "{\"type\":" + acl::JsonQuote(document.catalog_type) +
-	             ",\"extension\":" + acl::JsonQuote(document.catalog_extension);
+	// spec 055: the document's list, by name, else the scanner the node installed
+	string extensions = document.catalog_extension;
+	if (!document.catalog_extensions.empty()) {
+		extensions.clear();
+		for (auto &extension : document.catalog_extensions) {
+			extensions += (extensions.empty() ? "" : ",") + extension.name;
+		}
+	}
+	string out = "{\"type\":" + acl::JsonQuote(document.catalog_type) + ",\"extension\":" + acl::JsonQuote(extensions);
 	try {
 		auto state = store.CatalogSchemaState();
 		auto &children = StructValue::GetChildren(state);
@@ -1836,6 +1879,12 @@ string RunPragma(ClientContext &context, const FunctionParameters &parameters) {
 	auto quack_token = env.quack.empty() ? string() : RandomToken();
 
 	for (auto &step : HardeningSteps(env)) {
+		// spec 055: a node started by its image's start script has its secret directory set already - before
+		// anything used the secret manager (an INSTALL may), after which duckdb refuses the setting
+		if (step.sql == "SET GLOBAL secret_directory = " + Quoted(NO_LOCAL_SECRETS) &&
+		    SecretManager::Get(db).PersistentSecretPath() == NO_LOCAL_SECRETS) {
+			continue;
+		}
 		RunStep(db, step.step, step.sql);
 	}
 	BootstrapDocument document;
@@ -1868,19 +1917,29 @@ string RunPragma(ClientContext &context, const FunctionParameters &parameters) {
 		document = BootstrapDocument::Parse(fetched_rows.GetValue(0, 0).ToString());
 		RecordBootDocument(db, fetched_rows.GetValue(0, 0).ToString());
 	}
+	for (auto &step : RepositorySteps(document)) {
+		RunStep(db, step.step, step.sql);
+	}
 	if (document.catalog_type.empty()) {
-		// the repository first: the type's extension may come from it
-		auto steps = RepositoryAndCatalogSteps(document);
-		RunStep(db, steps[0].step, steps[0].sql);
+		// version 2: the document's list first (what the secret's type needs may be in it), then the type
+		if (!document.catalog_extensions.empty()) {
+			for (auto &step : CatalogExtensionSteps(document)) {
+				RunStep(db, step.step, step.sql);
+			}
+		}
 		ResolveCatalogType(db, document);
-		steps = RepositoryAndCatalogSteps(document);
-		for (idx_t i = 1; i < steps.size(); i++) {
-			RunStep(db, steps[i].step, steps[i].sql);
+		if (document.catalog_extensions.empty()) {
+			for (auto &step : CatalogExtensionSteps(document)) {
+				RunStep(db, step.step, step.sql);
+			}
 		}
 	} else {
-		for (auto &step : RepositoryAndCatalogSteps(document)) {
+		for (auto &step : CatalogExtensionSteps(document)) {
 			RunStep(db, step.step, step.sql);
 		}
+	}
+	for (auto &step : CatalogAttachSteps(document)) {
+		RunStep(db, step.step, step.sql);
 	}
 	// read only when it decides something: the listing walks every attached catalog, tresor's included
 	auto has_schema = (document.has_first_policy || document.catalog_migrate) &&

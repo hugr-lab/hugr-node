@@ -1,9 +1,11 @@
 # Running a platform node
 
-A platform node is one process: the node's duckdb build with `hugr_node` linked in, started as
+A platform node is one process: duckdb's own CLI, which loads `hugr_node` at start (spec 055). The image's start
+script (`hugr-node-start`) hardens the process, loads httpfs and `hugr_node` from the node's boot repository, creates
+the repositories the pod names, and runs
 
 ```sh
-duckdb -c "PRAGMA hugr_node_run"
+PRAGMA hugr_node_run
 ```
 
 `PRAGMA hugr_node_run` builds the node from its environment and the control plane's bootstrap document, applies the cluster
@@ -15,10 +17,15 @@ credential comes from tresor when it is used (spec 006).
 
 A release (a tag `v*`, spec 008) publishes `ghcr.io/hugr-lab/hugr-node:<tag>` for linux amd64 and arm64.
 
-- **What is inside**: the node's duckdb CLI, with hugr_node (acl, tresor and acl_otel built in), httpfs, azure and icu
-  linked in. There is no other extension, no key and no secret: the profile's extensions come from the repository at
-  start.
-- **The base** is `ubuntu:24.04`, the glibc the CLI is built against.
+- **What is inside**: duckdb's own CLI (its release's build, checked against the digest its release lists), `tini` and
+  the start script. No extension, no key and no secret: `hugr_node` (acl, tresor and acl_otel built in) and httpfs come
+  from the boot repository at start, the catalog's and the profile's extensions from the repositories after it.
+- **The boot repository** is a folder mounted at `/var/lib/hugr-node/boot` (`HUGR_BOOT_DIR` names another), in
+  duckdb's repository layout, its discovery document (`.well-known/duckdb-extension-repo.json`) naming the key that
+  signs what it holds. `scripts/boot_repository.py <out> <key.pem> <hugr_node.duckdb_extension> --httpfs` assembles one:
+  it re-signs `hugr_node` and duckdb's own httpfs with the key. A new `hugr_node` or httpfs is a new boot repository
+  and a restart, never a new image: duckdb cannot reload an extension it loaded.
+- **The base** is `ubuntu:24.04`, the glibc duckdb's linux CLI is built against.
 - **The process**: it runs as uid 10001. `tini` is PID 1, so a SIGTERM reaches the node: one still bootstrapping ends
   at once, and one serving drains.
 - **The emptyDir**: `HOME=/var/lib/hugr-node` is where duckdb installs extensions, so mount an emptyDir there.
@@ -43,6 +50,16 @@ A release (a tag `v*`, spec 008) publishes `ghcr.io/hugr-lab/hugr-node:<tag>` fo
 | `HUGR_FLIGHT`, `HUGR_FLIGHT_CERT`, `HUGR_FLIGHT_KEY` | the Flight door's address and TLS files (cleartext only on localhost) |
 | `HUGR_QUACK`, `HUGR_QUACK_CERT`, `HUGR_QUACK_KEY` | optional: the quack door |
 | `HUGR_DRAIN_DEADLINE` | seconds to wait for sessions on SIGTERM (default 25) |
+
+The start script's own (spec 055):
+
+| variable | what |
+| --- | --- |
+| `HUGR_BOOT_DIR` | the boot repository (default `/var/lib/hugr-node/boot`) |
+| `HUGR_HTTPFS_VERSION` | optional: httpfs's version there (default: the latest it holds) |
+| `HUGR_REPOSITORIES` | optional: more repositories, `name=https://prefix` separated by commas; their keys by discovery, over httpfs |
+| `HUGR_NODE_REPOSITORY` | optional: where `hugr_node` comes from (default `boot`) |
+| `HUGR_NODE_VERSION` | optional: its version (default: the latest there) |
 
 Development only - the node warns in its log when it runs on either:
 
@@ -69,10 +86,13 @@ spec:
       value: /var/run/secrets/hugr/token
     volumeMounts:
     - { name: hugr-identity, mountPath: /var/run/secrets/hugr, readOnly: true }
-    - { name: home, mountPath: /var/lib/hugr-node }   # what duckdb installs from the repository
+    - { name: home, mountPath: /var/lib/hugr-node }   # what duckdb installs from the repositories
+    - { name: boot, mountPath: /var/lib/hugr-node/boot, readOnly: true }   # httpfs and hugr_node (spec 055)
   volumes:
   - name: home
     emptyDir: {}
+  - name: boot
+    <a volume holding the boot repository>
   - name: hugr-identity
     projected:
       sources:
@@ -101,11 +121,20 @@ tresor whose SCOPE is the control plane's URL. The control plane answers with po
 
 - `node_group` is optional.
 - `catalog.secret` names a secret in tresor that carries the whole login: host, port, dbname, user and password.
-- `catalog.extension` is empty for a type the build already has.
-- `catalog.repository` and `catalog.version` (both optional, spec 054) say where the catalog's extension comes from and
-  which version: it is installed before the catalog is attached, and the profile is in that catalog, so the document
-  alone can say it. Without a repository it is duckdb's own: `community` for `mssql`, `core` for the other scanners.
-  duckdb's repositories serve no versioned paths, so a pinned version needs a repository of the platform's.
+- `catalog.extensions` (optional, spec 055) lists what reads the catalog, in order, each installed and loaded before it
+  is attached - the profile is in that catalog, so the document alone can say it. A catalog may need several: mssql
+  with Entra's `azure` secrets is
+
+  ```json
+  "extensions": [{"name": "azure", "repository": "core"},
+                 {"name": "mssql", "repository": "community", "version": "v0.3.0"}]
+  ```
+
+  `repository` is one the node created (`HUGR_REPOSITORIES`, the document's own) or duckdb's `core` / `community`;
+  without one it is duckdb's own. `version` is optional; duckdb's repositories serve no versioned paths, so a pinned
+  version needs a repository of the platform's.
+- Without a list, the catalog's scanner (`catalog.extension`, or the secret's type in a version 2 document) comes from
+  duckdb's own repository: `community` for `mssql`, `core` for the other scanners (spec 054).
 
 ## What the node does, in order
 
@@ -119,7 +148,7 @@ tresor whose SCOPE is the control plane's URL. The control plane answers with po
 3. **The bootstrap document** from the control plane.
 4. **The repository.** `CREATE OR REPLACE EXTENSION REPOSITORY`: the signing keys come from the repository's
    `.well-known` at every start, so a key rotation needs only a restart.
-5. **The policy catalog.** The node installs its extension from the repository, attaches the catalog with the secret
+5. **The policy catalog.** The node installs and loads the catalog's extensions, attaches the catalog with the secret
    from tresor, and opens the policy.
 6. **The cluster profile**: settings, extensions, sources, in the profile's order.
 7. **Lock.** No SET, RESET or new repository from here on.

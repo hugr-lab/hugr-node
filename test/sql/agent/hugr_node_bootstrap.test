@@ -58,7 +58,7 @@ WHERE step IN ('2 tresor', '4 repository', '5 policy catalog', '8 serve');
 8 serve	SELECT acl_flight_serve('grpc://localhost:32010')
 8 serve	SELECT acl_quack_serve('quack:localhost:9494', '<random per process>')
 
-# spec 054: the catalog's extension from duckdb's own repository - community for mssql - or the one the document names
+# spec 054: without a list, the catalog's scanner from duckdb's own repository - community for mssql
 query I
 SELECT sql FROM hugr_node_bootstrap_plan('{"version": 1, "repository": {"prefix": "https://ext.example/t/dev"},
   "catalog": {"type": "mssql", "extension": "mssql", "path": "", "secret": "s"}}',
@@ -68,30 +68,40 @@ WHERE sql LIKE 'INSTALL %';
 ----
 INSTALL "mssql" FROM "community"
 
+# spec 055: the document's list, in its order, before the catalog is attached - each from the repository it names (one
+# the node created, or duckdb's core / community), at the version it names
+query II
+SELECT step, sql FROM hugr_node_bootstrap_plan('{"version": 1, "repository": {"prefix": "https://ext.example/t/dev"},
+  "catalog": {"type": "mssql", "extension": "mssql", "path": "", "secret": "s",
+  "extensions": [{"name": "azure", "repository": "core"}, {"name": "mssql", "repository": "community", "version": "v0.3.0"}]}}',
+  environment := '{"HUGR_TRESOR": "t", "HUGR_IDENTITY_ISSUER": "i", "HUGR_IDENTITY_CLIENT_ID": "c",
+  "HUGR_IDENTITY_PRIVATE_KEY_FILE": "/k", "HUGR_CONTROL_PLANE": "https://cp", "HUGR_FLIGHT": "grpc://localhost:1"}')
+WHERE step = '5 policy catalog' AND (sql LIKE 'INSTALL %' OR sql LIKE 'LOAD %' OR sql LIKE 'ATTACH %');
+----
+5 policy catalog	INSTALL "azure" FROM "core"
+5 policy catalog	LOAD "azure" FROM "core"
+5 policy catalog	INSTALL "mssql" FROM "community" VERSION 'v0.3.0'
+5 policy catalog	LOAD "mssql" FROM "community"
+5 policy catalog	ATTACH '' AS hugr_policy (TYPE mssql, SECRET "s")
+
+# a list entry without a repository: duckdb's own, as without a list
 query I
 SELECT sql FROM hugr_node_bootstrap_plan('{"version": 1, "repository": {"prefix": "https://ext.example/t/dev"},
-  "catalog": {"type": "postgres", "extension": "postgres_scanner", "repository": "hugr", "path": "", "secret": "s"}}',
+  "catalog": {"type": "postgres", "path": "", "secret": "s",
+  "extensions": [{"name": "postgres_scanner", "repository": "hugr"}, {"name": "mssql"}]}}',
   environment := '{"HUGR_TRESOR": "t", "HUGR_IDENTITY_ISSUER": "i", "HUGR_IDENTITY_CLIENT_ID": "c",
   "HUGR_IDENTITY_PRIVATE_KEY_FILE": "/k", "HUGR_CONTROL_PLANE": "https://cp", "HUGR_FLIGHT": "grpc://localhost:1"}')
 WHERE sql LIKE 'INSTALL %' OR sql LIKE 'LOAD %';
 ----
 INSTALL "postgres_scanner" FROM "hugr"
 LOAD "postgres_scanner" FROM "hugr"
-
-# and its version, when the document names one: the profile is in the catalog, the document alone says
-query I
-SELECT sql FROM hugr_node_bootstrap_plan('{"version": 1, "repository": {"prefix": "https://ext.example/t/dev"},
-  "catalog": {"type": "postgres", "extension": "postgres_scanner", "repository": "hugr", "version": "8b9d0bbe8d",
-  "path": "", "secret": "s"}}',
-  environment := '{"HUGR_TRESOR": "t", "HUGR_IDENTITY_ISSUER": "i", "HUGR_IDENTITY_CLIENT_ID": "c",
-  "HUGR_IDENTITY_PRIVATE_KEY_FILE": "/k", "HUGR_CONTROL_PLANE": "https://cp", "HUGR_FLIGHT": "grpc://localhost:1"}')
-WHERE sql LIKE 'INSTALL %';
-----
-INSTALL "postgres_scanner" FROM "hugr" VERSION '8b9d0bbe8d'
+INSTALL "mssql" FROM "community"
+LOAD "mssql" FROM "community"
 
 statement error
 SELECT * FROM hugr_node_bootstrap_plan('{"version": 1, "repository": {"prefix": "https://ext.example/t/dev"},
-  "catalog": {"type": "postgres", "extension": "postgres_scanner", "version": "1'' OR 1", "path": "", "secret": "s"}}',
+  "catalog": {"type": "postgres", "path": "", "secret": "s",
+  "extensions": [{"name": "postgres_scanner", "version": "1'' OR 1"}]}}',
   environment := '{"HUGR_TRESOR": "t", "HUGR_IDENTITY_ISSUER": "i", "HUGR_IDENTITY_CLIENT_ID": "c",
   "HUGR_IDENTITY_PRIVATE_KEY_FILE": "/k", "HUGR_CONTROL_PLANE": "https://cp", "HUGR_FLIGHT": "grpc://localhost:1"}');
 ----
@@ -99,11 +109,27 @@ is not a version
 
 statement error
 SELECT * FROM hugr_node_bootstrap_plan('{"version": 1, "repository": {"prefix": "https://ext.example/t/dev"},
-  "catalog": {"type": "postgres", "extension": "postgres_scanner", "repository": "a b", "path": "", "secret": "s"}}',
+  "catalog": {"type": "postgres", "path": "", "secret": "s", "extensions": [{"name": "postgres_scanner", "repository": "a b"}]}}',
   environment := '{"HUGR_TRESOR": "t", "HUGR_IDENTITY_ISSUER": "i", "HUGR_IDENTITY_CLIENT_ID": "c",
   "HUGR_IDENTITY_PRIVATE_KEY_FILE": "/k", "HUGR_CONTROL_PLANE": "https://cp", "HUGR_FLIGHT": "grpc://localhost:1"}');
 ----
-catalog repository "a b" is not a plain name
+catalog extension's repository "a b" is not a plain name
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan('{"version": 1, "repository": {"prefix": "https://ext.example/t/dev"},
+  "catalog": {"type": "postgres", "path": "", "secret": "s", "extensions": [{"repository": "core"}]}}',
+  environment := '{"HUGR_TRESOR": "t", "HUGR_IDENTITY_ISSUER": "i", "HUGR_IDENTITY_CLIENT_ID": "c",
+  "HUGR_IDENTITY_PRIVATE_KEY_FILE": "/k", "HUGR_CONTROL_PLANE": "https://cp", "HUGR_FLIGHT": "grpc://localhost:1"}');
+----
+has no name
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan('{"version": 1, "repository": {"prefix": "https://ext.example/t/dev"},
+  "catalog": {"type": "postgres", "path": "", "secret": "s", "extensions": {"name": "postgres_scanner"}}}',
+  environment := '{"HUGR_TRESOR": "t", "HUGR_IDENTITY_ISSUER": "i", "HUGR_IDENTITY_CLIENT_ID": "c",
+  "HUGR_IDENTITY_PRIVATE_KEY_FILE": "/k", "HUGR_CONTROL_PLANE": "https://cp", "HUGR_FLIGHT": "grpc://localhost:1"}');
+----
+catalog extensions are a list
 
 # development only: a tresor-server and its IdP over plain http on loopback (a test environment without a trusted
 # certificate for them)
@@ -242,6 +268,16 @@ query I
 SELECT count(*) FROM hugr_node_bootstrap_plan(doc_v2(), environment := orchestrated_env()) WHERE step = '6 engine';
 ----
 0
+
+# a version 2 document's list comes before the secret's type is read (what the type needs may be in it)
+query I
+SELECT sql FROM hugr_node_bootstrap_plan('{"version": 2, "node_group": "g", "node_label": "n",
+  "tresor": {"host": "t", "identity": {"issuer": "i", "client_id": "c"}}, "repository": {"prefix": "https://ext"},
+  "catalog": {"secret": "s", "extensions": [{"name": "postgres_scanner", "repository": "core"}]}}',
+  environment := orchestrated_env())
+WHERE sql LIKE 'INSTALL %' OR sql LIKE '-- the catalog''s type%';
+----
+INSTALL "postgres_scanner" FROM "core"
 
 # spec 017: the upgrade's canary migrates the catalog after attaching it, before opening it
 query II
