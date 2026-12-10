@@ -569,6 +569,9 @@ namespace {
 const char *POLICY_ALIAS = "hugr_policy";
 const char *TRESOR_ALIAS = "hugr_tresor";
 const char *IDENTITY_SECRET = "hugr_node_identity";
+//! spec 053: where duckdb's local_file storage would keep secrets - a path under a file, where no directory can be
+//! made: the storage holds nothing and refuses every write, so nothing of a secret reaches the node's disk
+const char *NO_LOCAL_SECRETS = "/dev/null/hugr-node-keeps-no-secrets";
 
 vector<PlanStep> HardeningSteps(const AgentEnvironment &env) {
 	vector<PlanStep> steps;
@@ -578,7 +581,10 @@ vector<PlanStep> HardeningSteps(const AgentEnvironment &env) {
 	add("SET GLOBAL allow_extension_repositories = 'allowed'");
 	add("SET GLOBAL autoinstall_known_extensions = false");
 	add("SET GLOBAL autoload_known_extensions = false");
-	add("SET GLOBAL allow_persistent_secrets = false");
+	// spec 053: persistent secrets stay allowed - duckdb checks that switch for every persistent storage, the secrets
+	// service's too (a native user, a principal's CREATE SECRET, tresor's CREATE / DROP IN and REFRESH auto write
+	// there); what must hold none is the node's disk, so local_file gets a directory that cannot exist
+	add("SET GLOBAL secret_directory = " + Quoted(NO_LOCAL_SECRETS));
 	// every request of tresor's - discovery, the IdP, the service - through duckdb's HTTP client, which verifies
 	// against ca_cert_file; tresor's builtin client trusts only the system roots (reported to tresor 2026-10-15)
 	add("SET GLOBAL tresor_http_client = 'duckdb'");

@@ -119,10 +119,11 @@ there), granted `use` to the node's role. The operator defines it in tresor-serv
 ### The bootstrap, in order
 
 1. **Hardening.** `allow_extension_repositories` from `undecided` to `allowed`; `autoinstall_known_extensions` and
-   `autoload_known_extensions` off; `allow_persistent_secrets` off; `tresor_http_client = 'duckdb'`; `ca_cert_file`
+   `autoload_known_extensions` off; `secret_directory` where no directory can be made (spec 053: local_file holds
+   nothing, the secrets service's storage takes persistent writes); `tresor_http_client = 'duckdb'`; `ca_cert_file`
    from `HUGR_CA_FILE`. Unsigned and community stay off (duckdb cannot turn them on at runtime).
-   - duckdb accepts `allow_persistent_secrets` only before the secret manager is first used. At this point it has not
-     been used, and the e2e passes.
+   - duckdb accepts `secret_directory` only before the secret manager is first used. At this point it has not been
+     used, and the e2e passes.
    - `tresor_http_client = 'duckdb'` sends every request of tresor's (discovery, the IdP, the service) through
      duckdb's HTTP client, which verifies against `ca_cert_file`. tresor's default `builtin` client trusts only the
      system roots (the OIDC core's own https client, `oidc_core.cpp:160`). Reported to tresor 2026-10-15; their fix
