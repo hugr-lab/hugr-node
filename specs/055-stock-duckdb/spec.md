@@ -1,6 +1,6 @@
 # Spec 055: the node is duckdb's own CLI and a loadable hugr_node, repositories first
 
-- **Status**: accepted (the owner, 2026-12-10)
+- **Status**: implemented (the owner, 2026-12-10)
 - **Date**: 2026-12-10
 
 ## Summary
