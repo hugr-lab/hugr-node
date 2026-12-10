@@ -78,6 +78,25 @@ WHERE sql LIKE 'INSTALL %' OR sql LIKE 'LOAD %';
 INSTALL "postgres_scanner" FROM "hugr"
 LOAD "postgres_scanner" FROM "hugr"
 
+# and its version, when the document names one: the profile is in the catalog, the document alone says
+query I
+SELECT sql FROM hugr_node_bootstrap_plan('{"version": 1, "repository": {"prefix": "https://ext.example/t/dev"},
+  "catalog": {"type": "postgres", "extension": "postgres_scanner", "repository": "hugr", "version": "8b9d0bbe8d",
+  "path": "", "secret": "s"}}',
+  environment := '{"HUGR_TRESOR": "t", "HUGR_IDENTITY_ISSUER": "i", "HUGR_IDENTITY_CLIENT_ID": "c",
+  "HUGR_IDENTITY_PRIVATE_KEY_FILE": "/k", "HUGR_CONTROL_PLANE": "https://cp", "HUGR_FLIGHT": "grpc://localhost:1"}')
+WHERE sql LIKE 'INSTALL %';
+----
+INSTALL "postgres_scanner" FROM "hugr" VERSION '8b9d0bbe8d'
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan('{"version": 1, "repository": {"prefix": "https://ext.example/t/dev"},
+  "catalog": {"type": "postgres", "extension": "postgres_scanner", "version": "1'' OR 1", "path": "", "secret": "s"}}',
+  environment := '{"HUGR_TRESOR": "t", "HUGR_IDENTITY_ISSUER": "i", "HUGR_IDENTITY_CLIENT_ID": "c",
+  "HUGR_IDENTITY_PRIVATE_KEY_FILE": "/k", "HUGR_CONTROL_PLANE": "https://cp", "HUGR_FLIGHT": "grpc://localhost:1"}');
+----
+is not a version
+
 statement error
 SELECT * FROM hugr_node_bootstrap_plan('{"version": 1, "repository": {"prefix": "https://ext.example/t/dev"},
   "catalog": {"type": "postgres", "extension": "postgres_scanner", "repository": "a b", "path": "", "secret": "s"}}',

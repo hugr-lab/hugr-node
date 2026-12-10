@@ -537,6 +537,7 @@ BootstrapDocument BootstrapDocument::Parse(const string &json) {
 	// version 2: the reserved secret's own type is the catalog's (the owner, 2026-10-17), read at the run
 	out.catalog_secret = StrField(catalog, "secret");
 	out.catalog_repository = StrField(catalog, "repository");
+	out.catalog_version = StrField(catalog, "version");
 	auto schema = StrField(catalog, "schema");
 	if (!schema.empty()) {
 		out.catalog_schema = schema;
@@ -559,6 +560,12 @@ BootstrapDocument BootstrapDocument::Parse(const string &json) {
 	RequirePlainName(out.catalog_type, "catalog type");
 	RequirePlainName(out.catalog_extension, "catalog extension");
 	RequirePlainName(out.catalog_repository, "catalog repository");
+	for (auto c : out.catalog_version) {
+		if (!(StringUtil::CharacterIsAlphaNumeric(c) || c == '.' || c == '-' || c == '_')) {
+			throw InvalidInputException("hugr_node: the bootstrap document's catalog version \"%s\" is not a version",
+			                            out.catalog_version);
+		}
+	}
 	return out;
 }
 
@@ -670,7 +677,9 @@ vector<PlanStep> RepositoryAndCatalogSteps(const BootstrapDocument &doc) {
 		                                                                         : Ident(doc.catalog_repository))});
 	} else if (!doc.catalog_extension.empty()) {
 		auto repository = CatalogRepository(doc, doc.catalog_extension);
-		steps.push_back({"5 policy catalog", "INSTALL " + Ident(doc.catalog_extension) + " FROM " + Ident(repository)});
+		steps.push_back({"5 policy catalog",
+		                 "INSTALL " + Ident(doc.catalog_extension) + " FROM " + Ident(repository) +
+		                     (doc.catalog_version.empty() ? string() : " VERSION " + Quoted(doc.catalog_version))});
 		steps.push_back({"5 policy catalog", "LOAD " + Ident(doc.catalog_extension) + " FROM " + Ident(repository)});
 	}
 	steps.push_back({"5 policy catalog", "ATTACH " + Quoted(doc.catalog_path) + " AS " + POLICY_ALIAS + " (TYPE " +

@@ -102,6 +102,10 @@ tresor whose SCOPE is the control plane's URL. The control plane answers with po
 - `node_group` is optional.
 - `catalog.secret` names a secret in tresor that carries the whole login: host, port, dbname, user and password.
 - `catalog.extension` is empty for a type the build already has.
+- `catalog.repository` and `catalog.version` (both optional, spec 054) say where the catalog's extension comes from and
+  which version: it is installed before the catalog is attached, and the profile is in that catalog, so the document
+  alone can say it. Without a repository it is duckdb's own: `community` for `mssql`, `core` for the other scanners.
+  duckdb's repositories serve no versioned paths, so a pinned version needs a repository of the platform's.
 
 ## What the node does, in order
 

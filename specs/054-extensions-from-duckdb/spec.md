@@ -28,9 +28,12 @@ node's CLI and `hugr_node`.
   profile wants one, its version - `INSTALL x FROM <repository> [VERSION '…']`, then `LOAD`. Nothing is compared after:
   what a resource group gets is its profile's to say. `core` and `community` are trusted repositories now, beside the
   node's own (`CREATE EXTENSION REPOSITORY`); duckdb's serve no versioned paths, so an item from them names no version.
-- **The policy catalog's extension (bootstrap step 5)**: the profile is in the catalog, so its extension is the
-  bootstrap document's - `catalog.repository` when the document names one, else duckdb's own: `community` for mssql,
-  `core` for the other scanners.
+- **The policy catalog's extension (bootstrap step 5)**: it is installed before the catalog is attached and
+  `acl_use_db` reads it, and the profile is in that catalog - so the bootstrap document alone says where from and which
+  version: `catalog.repository` (else duckdb's own: `community` for mssql, `core` for the other scanners) and
+  `catalog.version` (`INSTALL … VERSION` when named; duckdb's own repositories serve no versioned paths, so pinning the
+  catalog's scanner needs a repository of the platform's). The control plane writes both from the platform's
+  configuration.
 - **Signatures**: duckdb's builds are signed by duckdb's keys, which the node's duckdb trusts; unsigned stays off.
 - **Egress**: a node reaches `extensions.duckdb.org` and `community-extensions.duckdb.org`. A cluster without egress
   names a repository of its own (a kista channel mirroring duckdb's builds - once kista mirrors) in its profile and in
