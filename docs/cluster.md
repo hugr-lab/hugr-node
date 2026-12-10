@@ -26,8 +26,8 @@ placed; `manage` and `passthrough` are placed like anyone.
 ## Cluster profile
 
 ```sql
-CLUSTER INSTALL EXTENSION <name> VERSION '<v>' [FROM <repository>] [IN GROUP <group>] [COMMENT '<text>']
-CLUSTER UPDATE  EXTENSION <name> VERSION '<v>' [FROM <repository>] [IN GROUP <group>] [COMMENT '<text>']
+CLUSTER INSTALL EXTENSION <name> [VERSION '<v>'] [FROM <repository>] [IN GROUP <group>] [COMMENT '<text>']
+CLUSTER UPDATE  EXTENSION <name> [VERSION '<v>'] [FROM <repository>] [IN GROUP <group>] [COMMENT '<text>']
 CLUSTER REMOVE  EXTENSION <name> [IN GROUP <group>]
 CLUSTER ATTACH '<path>' AS <alias> (TYPE <type> [, SECRET <secret>] [, <option> [<value>]] …)
         [LAZY [IDLE '<interval>']] [LINEAGE '<identity>'] [DEPENDS ON (<alias>, …)] [IN GROUP <group>]
@@ -291,10 +291,12 @@ in its heartbeat; the orchestrator rolls the nodes (hugr-node spec 010, hugr-pla
   (spec 010) `temp_directory` (the pod's spill volume), `httpfs_client_implementation` and `redact_http_logs` (the
   path the node's tokens travel).
   Only a GLOBAL setting may be profiled.
-- **Extensions come from a trusted repository.** `FROM` names a repository created with duckdb's
-  `CREATE EXTENSION REPOSITORY`; with exactly one, an install may leave it out. An update keeps what it does not name
-  (spec 019): without `FROM` the item's repository (still one the node trusts), without `COMMENT` its comment. A path, a URL, `core` and
-  `community` are refused, and `VERSION` is required.
+- **Extensions come from a trusted repository.** `FROM` names duckdb's own `core` or `community` (spec 054), or a
+  repository created with duckdb's `CREATE EXTENSION REPOSITORY` - a kista channel, for a cluster without egress;
+  with exactly one of the latter, an install may leave it out. An update keeps what it does not name (spec 019):
+  without `FROM` the item's repository (still one the node trusts), without `COMMENT` its comment. A path or a URL is
+  refused. `VERSION` is the profile's to name or not, and the node installs as written: duckdb's own repositories
+  serve no versioned paths, so an item from `core` or `community` names none.
   - duckdb installs such an extension under `repositories/<repository>/` and loads it with
     `LOAD <name> FROM <repository>`.
   - Integrity is the repository's signature, which duckdb verifies against the repository's

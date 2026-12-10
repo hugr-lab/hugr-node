@@ -85,6 +85,12 @@ int main() {
 			std::cout << "  SKIP: " << url << " could not be fetched\n";
 			return;
 		}
+		// spec 054: and at the unversioned path, where an INSTALL without VERSION reads (duckdb's own layout)
+		auto latest = base + "/repo/" + ExtensionHelper::GetVersionDirectoryName() + "/" + DuckDB::Platform();
+		Check(std::system(("mkdir -p '" + latest + "' && cp '" + dir + "/postgres_scanner.duckdb_extension.gz' '" +
+		                   latest + "/'")
+		                      .c_str()) == 0,
+		      "the repository's unversioned layout");
 
 		DBConfig config;
 		config.SetOptionByName("allow_extension_repositories", Value("allowed"));
@@ -171,6 +177,23 @@ int main() {
 			answer = Answer(con, "ACL ADMIN CLUSTER REMOVE EXTENSION postgres_scanner");
 			Check(answer.find("'class': restart") != std::string::npos, "remove: " + answer);
 			Check(One(con, "SELECT count(*) FROM acl_cluster_items()") == "0", "the item left the profile");
+		});
+
+		Scenario("an install as written: a VERSION only when named, an update keeping it (spec 054)", [&] {
+			// the local repository serves the version it holds as its latest too: an item without VERSION installs it
+			auto answer = Answer(con, "ACL ADMIN CLUSTER INSTALL EXTENSION postgres_scanner FROM trusted");
+			Check(answer.find("'applied_here': true") != std::string::npos, "applied without a VERSION: " + answer);
+			auto spec = One(con, "SELECT spec FROM acl_cluster_items() WHERE name = 'postgres_scanner'");
+			Check(spec.find("\"version\": \"\"") != std::string::npos, "the item names no version: " + spec);
+			One(con, "ACL ADMIN CLUSTER UPDATE EXTENSION postgres_scanner VERSION 'v9.9.9'");
+			One(con, "ACL ADMIN CLUSTER UPDATE EXTENSION postgres_scanner COMMENT 'pinned'");
+			spec = One(con, "SELECT spec FROM acl_cluster_items() WHERE name = 'postgres_scanner'");
+			Check(spec.find("\"version\": \"v9.9.9\"") != std::string::npos,
+			      "an update without VERSION keeps the item's: " + spec);
+			// duckdb's own repositories are trusted, named: the profile's item from core
+			Refused(con, "ACL ADMIN CLUSTER UPDATE EXTENSION postgres_scanner FROM nowhere",
+			        "is not a trusted repository of this node - the profile installs from core, community");
+			One(con, "ACL ADMIN CLUSTER REMOVE EXTENSION postgres_scanner");
 		});
 	});
 }

@@ -923,13 +923,15 @@ vector<string> ClusterItemApplyStatements(const PolicyStore::ClusterItem &item) 
 		return {"SET GLOBAL " + Ident(item.name) + " = " + Quoted(JsonField(item.spec, "value"))};
 	}
 	if (item.kind == "extension") {
+		// spec 054: what the profile names is installed as written - with its VERSION when it names one (duckdb's own
+		// repositories serve no versioned paths: an item from core or community names none)
 		auto version = JsonField(item.spec, "version");
 		auto repo = JsonField(item.spec, "repository");
-		if (version.empty() || repo.empty()) {
-			throw InvalidInputException("acl cluster: extension \"%s\" in the profile names no version or repository",
-			                            item.name);
+		if (repo.empty()) {
+			throw InvalidInputException("acl cluster: extension \"%s\" in the profile names no repository", item.name);
 		}
-		return {"INSTALL " + Ident(item.name) + " FROM " + Ident(repo) + " VERSION " + Quoted(version),
+		return {"INSTALL " + Ident(item.name) + " FROM " + Ident(repo) +
+		            (version.empty() ? string() : " VERSION " + Quoted(version)),
 		        "LOAD " + Ident(item.name) + " FROM " + Ident(repo)};
 	}
 	if (item.kind == "source") {
@@ -997,6 +999,7 @@ PolicyStore::ClusterAnswer PolicyStore::ClusterExtension(const string &verb, con
 	ClusterAnswer answer;
 	answer.item_class = v == "install" ? "hot" : "restart";
 	string repo = repository;
+	string ver = version;   // spec 054: optional - an update without VERSION keeps the item's
 	vector<string> trusted; // the node's user-provided repositories
 	auto require_trusted = [&](const string &candidate) {
 		for (auto &n : trusted) {
@@ -1004,17 +1007,18 @@ PolicyStore::ClusterAnswer PolicyStore::ClusterExtension(const string &verb, con
 				return;
 			}
 		}
+		// spec 054: duckdb's own repositories too - core and community, named
+		if (StringUtil::CIEquals(candidate, "core") || StringUtil::CIEquals(candidate, "community")) {
+			return;
+		}
 		throw BinderException("acl cluster: \"%s\" is not a trusted repository of this node - the profile installs "
-		                      "only from a repository created with CREATE EXTENSION REPOSITORY",
+		                      "from core, community or a repository created with CREATE EXTENSION REPOSITORY",
 		                      candidate);
 	};
 	if (v != "remove") {
-		if (version.empty()) {
-			throw BinderException("acl cluster: an extension in the profile names its VERSION - every node installs "
-			                      "the same build");
-		}
-		// a trusted repository of the node's (duckdb 2.0 CREATE EXTENSION REPOSITORY): core and community
-		// are never the profile's source, and neither is a path or URL
+		// spec 054: the VERSION is the profile's to name or not - duckdb's own repositories serve no versioned paths;
+		// the repository is a trusted one of the node's (duckdb 2.0 CREATE EXTENSION REPOSITORY), or core /
+		// community named by FROM - never a path or URL
 		auto repos = NodeQuery(*db, "SELECT repository_name FROM duckdb_extension_repositories() WHERE type = "
 		                            "'USER_PROVIDED' ORDER BY 1");
 		ResultRows rows(*repos);
@@ -1064,12 +1068,15 @@ PolicyStore::ClusterAnswer PolicyStore::ClusterExtension(const string &verb, con
 			    return;
 		    }
 		    // spec 019: an update keeps what it does not name - the item's repository (still one this node
-		    // trusts) and its comment
+		    // trusts), its version (spec 054) and its comment
 		    auto note = comment;
 		    if (v == "update") {
+			    if (ver.empty()) {
+				    ver = JsonField(current, "version");
+			    }
 			    if (repository.empty()) {
 				    repo = JsonField(current, "repository");
-				    bool known = false;
+				    bool known = StringUtil::CIEquals(repo, "core") || StringUtil::CIEquals(repo, "community");
 				    for (auto &n : trusted) {
 					    known = known || StringUtil::CIEquals(n, repo);
 				    }
@@ -1086,7 +1093,7 @@ PolicyStore::ClusterAnswer PolicyStore::ClusterExtension(const string &verb, con
 		    // spec 103: version and repository only - DuckDB verifies the repository's signature at every
 		    // INSTALL and LOAD, and a released version is immutable there; a hash of the signed file would
 		    // change with every key rotation and differ per channel for the same code
-		    auto spec = JsonObjectOf({{"version", version}, {"repository", repo}});
+		    auto spec = JsonObjectOf({{"version", ver}, {"repository", repo}});
 		    statements.push_back(
 		        UpsertItem(*catalog, scope, "extension", name, spec, answer.item_class, note, !current.empty()));
 	    },
@@ -1102,7 +1109,8 @@ PolicyStore::ClusterAnswer PolicyStore::ClusterExtension(const string &verb, con
 			                  "reports it pending until it restarts (the orchestrator rolls it)";
 			    return;
 		    }
-		    NodeQuery(*db, "INSTALL " + Ident(name) + " FROM " + Ident(repo) + " VERSION " + Quoted(version));
+		    NodeQuery(*db, "INSTALL " + Ident(name) + " FROM " + Ident(repo) +
+		                       (ver.empty() ? string() : " VERSION " + Quoted(ver)));
 		    NodeQuery(*db, "LOAD " + Ident(name) + " FROM " + Ident(repo));
 		    answer.applied_here = true;
 		    NoteAppliedHere(*db, "extension", name);

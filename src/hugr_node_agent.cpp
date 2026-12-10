@@ -536,6 +536,8 @@ BootstrapDocument BootstrapDocument::Parse(const string &json) {
 	}
 	// version 2: the reserved secret's own type is the catalog's (the owner, 2026-10-17), read at the run
 	out.catalog_secret = StrField(catalog, "secret");
+	out.catalog_repository = StrField(catalog, "repository");
+	out.catalog_version = StrField(catalog, "version");
 	auto schema = StrField(catalog, "schema");
 	if (!schema.empty()) {
 		out.catalog_schema = schema;
@@ -557,6 +559,13 @@ BootstrapDocument BootstrapDocument::Parse(const string &json) {
 	}
 	RequirePlainName(out.catalog_type, "catalog type");
 	RequirePlainName(out.catalog_extension, "catalog extension");
+	RequirePlainName(out.catalog_repository, "catalog repository");
+	for (auto c : out.catalog_version) {
+		if (!(StringUtil::CharacterIsAlphaNumeric(c) || c == '.' || c == '-' || c == '_')) {
+			throw InvalidInputException("hugr_node: the bootstrap document's catalog version \"%s\" is not a version",
+			                            out.catalog_version);
+		}
+	}
 	return out;
 }
 
@@ -644,6 +653,15 @@ string DocumentFetchNote(const AgentEnvironment &env) {
 //! spec 010: what to set where an extension a secret type needs is the catalog's
 const char *CATALOG_TYPE_NOTE = "<the secret's type>";
 
+//! spec 054: the repository the catalog's extension comes from - the document's, else duckdb's own: mssql is a
+//! community extension, the other scanners are core's
+string CatalogRepository(const BootstrapDocument &doc, const string &extension) {
+	if (!doc.catalog_repository.empty()) {
+		return doc.catalog_repository;
+	}
+	return StringUtil::CIEquals(extension, "mssql") ? "community" : "core";
+}
+
 vector<PlanStep> RepositoryAndCatalogSteps(const BootstrapDocument &doc) {
 	vector<PlanStep> steps;
 	// OR REPLACE: a restarted container keeps its emptyDir, and every start reads the keys again (rotation is the
@@ -655,12 +673,14 @@ vector<PlanStep> RepositoryAndCatalogSteps(const BootstrapDocument &doc) {
 		// run, and its extension installed from the repository when the build does not link it
 		steps.push_back({"5 policy catalog", "-- the catalog's type: the type of secret " + Quoted(doc.catalog_secret) +
 		                                         " in duckdb_secrets(), its extension from " +
-		                                         Ident(doc.repository_name)});
+		                                         (doc.catalog_repository.empty() ? string("duckdb's repository")
+		                                                                         : Ident(doc.catalog_repository))});
 	} else if (!doc.catalog_extension.empty()) {
-		steps.push_back(
-		    {"5 policy catalog", "INSTALL " + Ident(doc.catalog_extension) + " FROM " + Ident(doc.repository_name)});
-		steps.push_back(
-		    {"5 policy catalog", "LOAD " + Ident(doc.catalog_extension) + " FROM " + Ident(doc.repository_name)});
+		auto repository = CatalogRepository(doc, doc.catalog_extension);
+		steps.push_back({"5 policy catalog",
+		                 "INSTALL " + Ident(doc.catalog_extension) + " FROM " + Ident(repository) +
+		                     (doc.catalog_version.empty() ? string() : " VERSION " + Quoted(doc.catalog_version))});
+		steps.push_back({"5 policy catalog", "LOAD " + Ident(doc.catalog_extension) + " FROM " + Ident(repository)});
 	}
 	steps.push_back({"5 policy catalog", "ATTACH " + Quoted(doc.catalog_path) + " AS " + POLICY_ALIAS + " (TYPE " +
 	                                         (doc.catalog_type.empty() ? string(CATALOG_TYPE_NOTE) : doc.catalog_type) +
