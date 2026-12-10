@@ -29,8 +29,9 @@ A release (a tag `v*`, spec 008) publishes `ghcr.io/hugr-lab/hugr-node:<tag>` fo
 - **The process**: it runs as uid 10001. `tini` is PID 1, so a SIGTERM reaches the node: one still bootstrapping ends
   at once, and one serving drains.
 - **The emptyDir**: `HOME=/var/lib/hugr-node` is where duckdb installs extensions, so mount an emptyDir there.
-- **The release's other assets**: one archive per platform holds the same CLI and the `hugr_node` loadable, unsigned,
-  with `manifest.json` and `SHA256SUMS`.
+- **The release's other assets**: one archive per platform holds the `hugr_node` loadable, unsigned (a boot
+  repository re-signs it), and the build's own CLI with `hugr_node` linked in (for development and tests; the image
+  does not use it), with `manifest.json` and `SHA256SUMS`.
   - `hugr_node` is built at the image's duckdb version. The third-party extensions a profile installs
     (`postgres_scanner`, `mssql`, `ducklake`, `iceberg`, ...) are duckdb's own builds, from `core` or `community`, or
     from the repository the profile names (spec 054).

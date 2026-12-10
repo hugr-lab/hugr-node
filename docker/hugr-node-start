@@ -53,6 +53,17 @@ sql="${HOME:-/tmp}/hugr-node-start.sql"
 			name="${entry%%=*}"
 			prefix="${entry#*=}"
 			plain "$name"
+			case "$prefix" in
+			https://*@*)
+				echo "hugr-node: the repository $name's prefix carries userinfo - its keys are read from it" >&2
+				exit 1
+				;;
+			https://?*) ;;
+			*)
+				echo "hugr-node: HUGR_REPOSITORIES lists name=https://prefix, not \"$entry\"" >&2
+				exit 1
+				;;
+			esac
 			echo "CREATE OR REPLACE EXTENSION REPOSITORY $name WITH PREFIX $(quote "$prefix");"
 		done
 		IFS="$old_ifs"
@@ -65,4 +76,4 @@ sql="${HOME:-/tmp}/hugr-node-start.sql"
 } >"$sql"
 
 # duckdb's own CLI, the one on PATH (the image's /usr/local/bin/duckdb)
-exec duckdb -no-agent -bail -f "$sql"
+exec duckdb -no-agent -bail -list -noheader -f "$sql"
