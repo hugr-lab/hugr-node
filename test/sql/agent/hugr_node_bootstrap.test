@@ -20,7 +20,7 @@ SELECT step, sql FROM hugr_node_bootstrap_plan('{"version": 1, "node_group": "an
 1 hardening	SET GLOBAL allow_extension_repositories = 'allowed'
 1 hardening	SET GLOBAL autoinstall_known_extensions = false
 1 hardening	SET GLOBAL autoload_known_extensions = false
-1 hardening	SET GLOBAL allow_persistent_secrets = false
+1 hardening	SET GLOBAL secret_directory = '/dev/null/hugr-node-keeps-no-secrets'
 1 hardening	SET GLOBAL tresor_http_client = 'duckdb'
 1 hardening	SET GLOBAL enable_server_cert_verification = true
 1 hardening	SET GLOBAL acl_metrics_endpoint = true
@@ -159,7 +159,7 @@ SELECT step, sql FROM hugr_node_bootstrap_plan('{"version": 2, "node_group": "et
 1 hardening	SET GLOBAL allow_extension_repositories = 'allowed'
 1 hardening	SET GLOBAL autoinstall_known_extensions = false
 1 hardening	SET GLOBAL autoload_known_extensions = false
-1 hardening	SET GLOBAL allow_persistent_secrets = false
+1 hardening	SET GLOBAL secret_directory = '/dev/null/hugr-node-keeps-no-secrets'
 1 hardening	SET GLOBAL tresor_http_client = 'duckdb'
 1 hardening	SET GLOBAL enable_server_cert_verification = true
 1 hardening	SET GLOBAL acl_metrics_endpoint = true

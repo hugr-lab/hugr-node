@@ -103,7 +103,9 @@ tresor whose SCOPE is the control plane's URL. The control plane answers with po
 
 ## What the node does, in order
 
-1. **Hardening.** Extension repositories allowed; autoinstall, autoload and persistent secrets off. tresor's requests
+1. **Hardening.** Extension repositories allowed; autoinstall and autoload off. No secret is kept on the node's disk:
+   duckdb's local file storage is given a directory that cannot exist, so it holds nothing and refuses every write,
+   while persistent secrets go to the secrets service (native users, `CREATE SECRET … IN`). tresor's requests
    go through duckdb's HTTP client, so they trust `HUGR_CA_FILE`. The load report is served
    (`acl_metrics_endpoint`): the Flight Handshake `node-load` and the quack listener's `/metrics` answer only a bearer
    whose roles hold `observe`. The console reads a node's report there, and that opens no session.
