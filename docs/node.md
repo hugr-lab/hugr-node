@@ -23,7 +23,7 @@ A release (a tag `v*`, spec 008) publishes `ghcr.io/hugr-lab/hugr-node:<tag>` fo
   at once, and one serving drains.
 - **The emptyDir**: `HOME=/var/lib/hugr-node` is where duckdb installs extensions, so mount an emptyDir there.
 - **The release's other assets**: one archive per platform holds the same CLI and the extensions a profile installs
-  (`hugr_node`, `postgres_scanner`, `mssql`, `ducklake`), unsigned, with `manifest.json` and `SHA256SUMS`.
+  (`hugr_node`, `postgres_scanner`, `mssql`, `ducklake`, `avro`, `iceberg`), unsigned, with `manifest.json` and `SHA256SUMS`.
   - The extensions are built at the pins duckdb-acl tests and at the image's duckdb version.
   - A repository signs them when it takes them in.
   - `scripts/publish_to_kista.sh <kista> <config> <tenant/channel> <files>` seeds a dev or test kista with them.

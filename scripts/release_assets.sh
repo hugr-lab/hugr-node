@@ -8,7 +8,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="$1"
 BUILD="${2:-build/release}"
-EXTENSIONS="hugr_node postgres_scanner mssql ducklake"
+EXTENSIONS="hugr_node postgres_scanner mssql ducklake avro iceberg"
 
 mkdir -p "$OUT"
 files=()

@@ -48,20 +48,27 @@ macro(hugr_node_load_from_acl _hn_name)
     if(NOT _hn_url OR NOT _hn_tag)
         message(FATAL_ERROR "hugr_node: duckdb-acl's extension_config.cmake names no GIT_URL/GIT_TAG for ${_hn_name}")
     endif()
+    # spec 054: a block's SUBMODULES and APPLY_PATCHES (duckdb's own patches of the extension, as acl builds it) go along
+    set(_hn_args GIT_URL ${_hn_url} GIT_TAG ${_hn_tag})
     if(_hn_block MATCHES "SUBMODULES ([^ \n]+)")
-        duckdb_extension_load(${_hn_name} GIT_URL ${_hn_url} GIT_TAG ${_hn_tag} SUBMODULES ${CMAKE_MATCH_1})
-    else()
-        duckdb_extension_load(${_hn_name} GIT_URL ${_hn_url} GIT_TAG ${_hn_tag})
+        list(APPEND _hn_args SUBMODULES ${CMAKE_MATCH_1})
     endif()
+    if(_hn_block MATCHES "APPLY_PATCHES")
+        list(APPEND _hn_args APPLY_PATCHES)
+    endif()
+    duckdb_extension_load(${_hn_name} ${_hn_args})
 endmacro()
 
 # spec 006: the bootstrap e2e (HUGR_NODE_E2E=1) publishes postgres_scanner into its repository and the node installs it
-# from there; spec 008: the release (HUGR_NODE_RELEASE=1) builds the three a profile installs - postgres_scanner,
-# mssql, ducklake - for the release's assets
+# from there; spec 008: the release (HUGR_NODE_RELEASE=1) builds what a profile installs - postgres_scanner, mssql,
+# ducklake, and since spec 054 avro and iceberg (an Iceberg catalog's tables; iceberg reads its manifests through avro)
+# - for the release's assets
 if((DEFINED ENV{HUGR_NODE_E2E} OR DEFINED ENV{HUGR_NODE_RELEASE}) AND NOT MINGW AND NOT ${WASM_ENABLED})
     hugr_node_load_from_acl(postgres_scanner)
 endif()
 if(DEFINED ENV{HUGR_NODE_RELEASE} AND NOT MINGW AND NOT ${WASM_ENABLED})
     hugr_node_load_from_acl(mssql)
     hugr_node_load_from_acl(ducklake)
+    hugr_node_load_from_acl(avro)
+    hugr_node_load_from_acl(iceberg)
 endif()

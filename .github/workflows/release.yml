@@ -1,6 +1,6 @@
 # The release (spec 008): what a platform node runs, built at the submodule pins (not the branch head the distribution
 # build tracks) on each platform's own runner - the image (the node's CLI) and the extensions a profile installs from
-# a repository (postgres_scanner, mssql, ducklake, plus the hugr_node loadable). Nothing is published until the
+# a repository (postgres_scanner, mssql, ducklake, avro, iceberg, plus the hugr_node loadable). Nothing is published until the
 # bootstrap e2e has passed on the image itself (amd64) and the image has answered (arm64).
 #
 #   a tag v*          -> ghcr.io/hugr-lab/hugr-node:<tag> (both platforms), a GitHub Release with the assets,
@@ -139,6 +139,7 @@ jobs:
             test/e2e/bootstrap/run.sh 2>&1 | tee e2e.log
           grep -q '^PASS: a node bootstraps itself' e2e.log
           grep -q '^  published mssql' e2e.log && grep -q '^  published ducklake' e2e.log
+          grep -q '^  published avro' e2e.log && grep -q '^  published iceberg' e2e.log
 
       - name: The image answers
         if: matrix.arch == 'arm64'
@@ -214,6 +215,6 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "hugr-node $GITHUB_REF_NAME" \
             --notes "The image: \`$IMAGE:$GITHUB_REF_NAME\` (${{ steps.image.outputs.digest }}).
           Each archive holds one platform's node CLI and the extensions a profile installs from a repository
-          (hugr_node, postgres_scanner, mssql, ducklake - unsigned: a repository signs them at intake), with
+          (hugr_node, postgres_scanner, mssql, ducklake, avro, iceberg - unsigned: a repository signs them at intake), with
           manifest.json and SHA256SUMS. Seed a dev repository with scripts/publish_to_kista.sh." \
             out/*.tar.gz out/SHA256SUMS
