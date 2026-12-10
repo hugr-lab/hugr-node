@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The release's assets for one platform (spec 008), from a HUGR_NODE_RELEASE=1 build: the node's CLI and the
+# The release's assets for one platform (spec 008), from a release build: the node's CLI and the
 # extensions a profile installs from a repository, with manifest.json (each file's name, platform, duckdb version and
 # its own version, read from the files themselves) and SHA256SUMS.
 #   scripts/release_assets.sh <out dir> [build dir, default build/release]
@@ -8,13 +8,13 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="$1"
 BUILD="${2:-build/release}"
-EXTENSIONS="hugr_node postgres_scanner mssql ducklake"
+EXTENSIONS="hugr_node" # spec 054: the third-party ones come from duckdb's repositories
 
 mkdir -p "$OUT"
 files=()
 for name in $EXTENSIONS; do
 	src="$BUILD/extension/$name/$name.duckdb_extension"
-	[ -f "$src" ] || { echo "release_assets: no $src - build with HUGR_NODE_RELEASE=1" >&2; exit 1; }
+	[ -f "$src" ] || { echo "release_assets: no $src - build it first (GEN=ninja make)" >&2; exit 1; }
 	cp "$src" "$OUT/"
 	files+=("$OUT/$name.duckdb_extension")
 done

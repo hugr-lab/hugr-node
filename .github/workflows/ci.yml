@@ -36,9 +36,6 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       GEN: ninja
-      # spec 006: postgres_scanner built as a loadable (never linked) for the bootstrap e2e, which publishes it into
-      # its repository
-      HUGR_NODE_E2E: 1
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       # The platform node is one configuration (spec 002): the built-in acl's Flight door (Arrow) and the built-in
       # tresor (OpenSSL) come from vcpkg. Its packages come from the family's R2 cache (duckdb-acl's

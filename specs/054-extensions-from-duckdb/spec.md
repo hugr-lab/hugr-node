@@ -1,6 +1,6 @@
 # Spec 054: third-party extensions from duckdb's own repositories, at bootstrap
 
-- **Status**: draft
+- **Status**: implemented (the owner, 2026-12-10)
 - **Date**: 2026-12-10
 
 ## Summary
@@ -22,34 +22,41 @@ node's CLI and `hugr_node`.
 
 ## Design
 
-- **The release**: assets are the CLI and `hugr_node` (with `manifest.json`, `SHA256SUMS`). `HUGR_NODE_RELEASE`
+- **The release**: assets are the CLI and `hugr_node` (with `manifest.json`, `SHA256SUMS`). The release
   builds no third-party loadable; the bootstrap e2e's gate no longer looks for them in the repository.
-- **duckdb's repositories serve no versioned paths** (`INSTALL x FROM core VERSION '…'` is 404 - checked on v0.4.4).
-  A profile's extension item (`{repository, version}`) keeps its version, and for `core` / `community` the node runs
-  `INSTALL x FROM <repository>` and `LOAD x`, then compares `extension_version` (duckdb_extensions()) with the item's
-  version - a mismatch fails the item, naming both (the node never serves another build than the profile names). A
-  repository of the platform's (kista) keeps `INSTALL … VERSION`.
-- **The policy catalog's extension (bootstrap step 5)**: the type's extension comes from its duckdb repository -
-  `postgres_scanner` / `mysql_scanner` from `core`, `mssql` from `community` - unless the bootstrap document names a
-  repository for it; its version is what that repository serves for the node's duckdb (the catalog's scanner is not a
-  profile item: the profile is in the catalog).
+- **The profile installs as written** (the owner, 2026-12-10): an extension item names its repository and, when the
+  profile wants one, its version - `INSTALL x FROM <repository> [VERSION '…']`, then `LOAD`. Nothing is compared after:
+  what a resource group gets is its profile's to say. `core` and `community` are trusted repositories now, beside the
+  node's own (`CREATE EXTENSION REPOSITORY`); duckdb's serve no versioned paths, so an item from them names no version.
+- **The policy catalog's extension (bootstrap step 5)**: the profile is in the catalog, so its extension is the
+  bootstrap document's - `catalog.repository` when the document names one, else duckdb's own: `community` for mssql,
+  `core` for the other scanners.
 - **Signatures**: duckdb's builds are signed by duckdb's keys, which the node's duckdb trusts; unsigned stays off.
-- **Egress**: a node reaches `extensions.duckdb.org` and `community-extensions.duckdb.org`. An air-gapped cluster
-  mirrors them into its own repository (kista verifies duckdb's signature at intake and re-signs - the owner's model of
-  2026-10-07) and names that repository in its profile and bootstrap document instead.
-- **mssql**: the community build for v2.0.1 is `v0.3.0`, 475 commits behind the commit acl tests (1a47de8). The platform
-  waits for a new mssql-extension release in community before it serves SQL Server through it - or names a repository
-  that carries the tested build.
+- **Egress**: a node reaches `extensions.duckdb.org` and `community-extensions.duckdb.org`. A cluster without egress
+  names a repository of its own (a kista channel mirroring duckdb's builds - once kista mirrors) in its profile and in
+  the document's `catalog.repository`.
+- **mssql**: community's build for v2.0.1 (`v0.3.0`) is used as it is - the extension did not change in what the
+  platform relies on (the owner, 2026-12-10).
 
 ## Testing
 
-- `test/sql/agent`: an extension item from `core` installs without VERSION and checks the version (a wrong version
-  fails naming both); one from a repository of the platform's keeps VERSION.
-- The bootstrap e2e installs the catalog's `postgres_scanner` from `core`.
-- The release dry run: assets of the CLI and `hugr_node` only.
+- `test/sql/agent/hugr_node_bootstrap.test`: the catalog's extension from `core`, from `community` for mssql, from the
+  document's repository when it names one; a repository that is not a plain name refused.
+- `test/sql/cluster/acl_cluster_profile.test`: a repository the node does not trust is refused, naming core,
+  community and its own.
+- The bootstrap e2e: the node installs the catalog's `postgres_scanner` from `core`; kista is seeded with the
+  release's own extensions only.
+- The release dry run: assets of the CLI and `hugr_node`.
 
 ## Alternatives considered
 
 - **Build them** (spec 008, as it was): an hour and a half of aws-sdk-cpp for Iceberg alone, for the same commits duckdb
   ships.
-- **Mirror them into kista** (2026-10-07's model): kept for air-gapped clusters; a cluster with egress needs no mirror.
+- **Mirror them into kista** (2026-10-07's model): a cluster without egress, once kista mirrors; a cluster with egress
+  needs no mirror.
+- **Compare the installed version with the profile's**: no - the profile installs as written (the owner).
+
+## Not in this spec
+
+- tresor stays built into hugr_node (the owner, 2026-12-10): it is a mandatory part of a node - the bootstrap logs in
+  to tresor at step 2, before any repository is read - so it is never a profile's or a repository's.

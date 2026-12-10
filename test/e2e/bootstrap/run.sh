@@ -4,10 +4,10 @@
 # here), tresor-server (the catalog's Postgres login and the control plane's token, static secrets - it and Keycloak
 # over plain http on loopback, HUGR_TRESOR_INSECURE_HTTP: a Go service on macOS cannot be made to trust a test CA), a
 # Postgres holding the policy catalog and its cluster profile, kista in its dev profile over https (a channel for the
-# build's duckdb version, our postgres_scanner published into it) and a fake control plane over https serving the
+# build's duckdb version, the release's own extensions published into it) and a fake control plane over https serving the
 # bootstrap document - every https server behind a CA made for this run. Checked:
 #   1. the node fetches the bootstrap document with the control plane's token from tresor;
-#   2. it trusts the repository by its discovery document and installs postgres_scanner from it;
+#   2. it trusts the repository by its discovery document, and installs postgres_scanner from duckdb's core;
 #   3. it attaches the policy catalog with the secret from tresor;
 #   4. it applies the cluster profile (a setting, a source) and reports the profile's version;
 #   5. it serves Flight;
@@ -41,8 +41,8 @@
 #  18. a node not told to migrate stops at step 5 with acl's "migrate it first", and opens no port;
 #  19. a node told (the document's catalog.migrate) migrates it, serves, and its heartbeat carries its DuckDB release,
 #      its platform and the catalog's state at its build's version.
-# Needs docker, go, python3, curl, openssl and the hugr_node build with the e2e's postgres_scanner
-# (HUGR_NODE_E2E=1 GEN=ninja make). A missing tool or build is a SKIP (exit 0) on a developer's machine; CI asserts the
+# Needs docker, go, python3, curl, openssl and the hugr_node build (GEN=ninja make); duckdb's postgres_scanner is
+# fetched from extensions.duckdb.org (spec 054). A missing tool or build is a SKIP (exit 0) on a developer's machine; CI asserts the
 # run happened.
 #
 #   test/e2e/bootstrap/run.sh   # TRESOR_SERVER_DIR / REPOSITORY_DIR = checkouts to build; otherwise their main is cloned
@@ -51,19 +51,19 @@
 # The release (spec 008) runs it on what it is about to publish: NODE_IMAGE=<image> starts the node as that image's
 # container (docker run --network host, its own user, tini as PID 1 - Linux only), and ASSETS_DIR=<release assets>
 # seeds the repository with every extension of the release - through scripts/publish_to_kista.sh, so kista's intake
-# checks each of them - and installs the catalog's from there.
+# checks each of them; the catalog's extension still comes from duckdb's core (spec 054).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 DUCKDB="${DUCKDB:-$ROOT/build/release/duckdb}"
 NODE_IMAGE="${NODE_IMAGE:-}"
 ASSETS_DIR="${ASSETS_DIR:-}"
+# spec 054: the release builds no third-party extension - the node installs the catalog's postgres_scanner from duckdb's
+# core repository; the operator's own CLI here loads duckdb's build of it too (PGEXT names another)
+SEED=()
 if [ -n "$ASSETS_DIR" ]; then
-	PGEXT="$ASSETS_DIR/postgres_scanner.duckdb_extension"
 	SEED=("$ASSETS_DIR"/*.duckdb_extension)
-else
-	PGEXT="${PGEXT:-$ROOT/build/release/extension/postgres_scanner/postgres_scanner.duckdb_extension}"
-	SEED=("$PGEXT")
 fi
+PGEXT="${PGEXT:-}"
 KC_PORT="${KEYCLOAK_PORT:-18680}"
 TS_PORT="${TRESOR_SERVER_PORT:-18643}"
 REPO_PORT="${REPOSITORY_PORT:-18744}"
@@ -90,7 +90,6 @@ redact() { sed -E -e 's/eyJ[A-Za-z0-9._-]*/<token>/g'; }
 for tool in docker go python3 curl openssl; do command -v "$tool" >/dev/null || skip "$tool not found"; done
 docker info >/dev/null 2>&1 || skip "docker is not running"
 [ -x "$DUCKDB" ] || skip "no hugr_node build at $DUCKDB (GEN=ninja make)"
-[ -f "$PGEXT" ] || skip "no postgres_scanner loadable at $PGEXT (HUGR_NODE_E2E=1 GEN=ninja make)"
 if [ -n "$NODE_IMAGE" ]; then
 	docker image inspect "$NODE_IMAGE" >/dev/null 2>&1 || fail "no image $NODE_IMAGE"
 fi
@@ -189,7 +188,17 @@ docker run -d --rm --name "$PG_CONTAINER" -e POSTGRES_PASSWORD=pg-e2e -p "127.0.
 for _ in $(seq 60); do docker exec "$PG_CONTAINER" pg_isready -U postgres >/dev/null 2>&1 && break; sleep 1; done
 docker exec "$PG_CONTAINER" pg_isready -U postgres >/dev/null 2>&1 || fail "Postgres did not come up"
 
-# --- kista: a channel for the build's duckdb version, our postgres_scanner in it ------------------------------------
+# --- duckdb's postgres_scanner for this build's version and platform --------------------------------------------------
+if [ -z "$PGEXT" ]; then
+	read -r ddb_version ddb_platform < <("$DUCKDB" -no-agent -noheader -list -c \
+		"SELECT library_version || ' ' || (SELECT platform FROM pragma_platform()) FROM pragma_version()")
+	PGEXT="$TMP/postgres_scanner.duckdb_extension"
+	curl -sf "https://extensions.duckdb.org/$ddb_version/$ddb_platform/postgres_scanner.duckdb_extension.gz" |
+		gunzip >"$PGEXT" && [ -s "$PGEXT" ] ||
+		skip "duckdb's postgres_scanner for $ddb_version/$ddb_platform could not be fetched (offline?)"
+fi
+
+# --- kista: a channel for the build's duckdb version, the release's own extensions in it -----------------------------
 if [ -n "${REPOSITORY_DIR:-}" ]; then
 	kista_src="$(cd "$REPOSITORY_DIR" && pwd)"
 else
@@ -224,13 +233,17 @@ ka migrate >/dev/null
 ka tenant create hugr >/dev/null
 ka channel create hugr/e2e -kind signed >/dev/null
 ka key add hugr/e2e -signer file:e2e.pem -active >/dev/null
-# the duckdb version and the releases: what a dev or test repository is seeded with (spec 008)
-"$ROOT/scripts/publish_to_kista.sh" "$TMP/bin/kista" "$TMP/kista/kista.yaml" hugr/e2e "${SEED[@]}" \
-	>"$TMP/publish.log" 2>&1 || {
-	cat "$TMP/publish.log" >&2
-	fail "publishing the build's extensions into kista failed"
-}
-sed -n 's/^published/  published/p' "$TMP/publish.log"
+# the duckdb version and the releases: what a dev or test repository is seeded with (spec 008) - the release's own
+# extensions when it runs on its assets; a build of a developer's seeds nothing (spec 054: the third-party ones come from
+# duckdb's repositories)
+if [ "${#SEED[@]}" -gt 0 ]; then
+	"$ROOT/scripts/publish_to_kista.sh" "$TMP/bin/kista" "$TMP/kista/kista.yaml" hugr/e2e "${SEED[@]}" \
+		>"$TMP/publish.log" 2>&1 || {
+		cat "$TMP/publish.log" >&2
+		fail "publishing the build's extensions into kista failed"
+	}
+	sed -n 's/^published/  published/p' "$TMP/publish.log"
+fi
 echo "  kista on https://127.0.0.1:$REPO_PORT (channel hugr/e2e)"
 (exec env $(env | sed -n "s/^\(KISTA_[A-Za-z0-9_]*\)=.*/-u \1/p") "$TMP/bin/kista" serve -config "$TMP/kista/kista.yaml") \
 	>"$TMP/kista.log" 2>&1 &
@@ -348,7 +361,7 @@ grep -q 'step 3 bootstrap document: ok' "$TMP/node.log" || fail "no bootstrap do
 echo "ok: the node fetched the bootstrap document with the control plane's token from tresor"
 grep -q 'step 4 repository: ok' "$TMP/node.log" && grep -q 'step 5 policy catalog: ok' "$TMP/node.log" ||
 	fail "the repository or the catalog's extension did not take"
-echo "ok: the node trusted the repository by its discovery document and installed postgres_scanner from it"
+echo "ok: the node trusted the repository by its discovery document and installed postgres_scanner from duckdb's core"
 grep -c 'step 5 policy catalog: ok' "$TMP/node.log" | grep -q '^[3-9]' || fail "the policy catalog did not attach"
 echo "ok: the node attached the policy catalog with the secret from tresor"
 grep -q 'step 6 profile: setting threads: ok' "$TMP/node.log" && grep -q 'step 6 profile: source e2e_src: ok' "$TMP/node.log" &&
