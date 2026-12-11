@@ -1,6 +1,6 @@
 # Spec 056: a node loads its extensions from a mounted store, the boot folder goes
 
-- **Status**: draft
+- **Status**: accepted (2026-12-11)
 - **Date**: 2026-12-11
 
 ## Summary
