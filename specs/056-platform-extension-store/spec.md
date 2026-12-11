@@ -7,15 +7,13 @@
 
 This is the node's side of hugr-platform spec 021 (accepted 2026-12-11). It replaces spec 055's boot folder and
 repositories (the owner, 2026-12-11: 055's start was temporary, and a boot folder makes no sense once the extensions
-are mounted and the key comes by discovery).
+and the key are mounted).
 - **A node installs nothing by itself.** Its only extension directory is a mounted set, read-only: one set of the
   platform's store, or a set assembled by hand for a node without the platform.
-- **It trusts one repository, `platform`, by discovery.** On the platform, the orchestrator serves its discovery
-  document (hugr-platform 021).
-- **httpfs comes first, `FROM core`.** duckdb reads an https prefix only through httpfs, so the set holds httpfs as
-  duckdb signed it, checked by the key built into duckdb.
-- **Everything else comes from `platform`:** `hugr_node`, the catalog's extensions and the profile's. Each `INSTALL` is
-  a no-op on the store's file.
+- **It trusts one repository, `platform`.** It creates that repository from a discovery folder that names the
+  platform's public key.
+- **Everything comes from `platform`.** httpfs, `hugr_node`, the catalog's extensions and the profile's are all
+  installed and loaded `FROM platform`. Each `INSTALL` is a no-op on the store's file.
 - **The orchestrator fetches.** Before a catalog extension or a profile item is installed, the node asks the
   orchestrator to ensure it in the store. The orchestrator fetches it from the source the item names, verifies it and
   re-signs it.
@@ -37,29 +35,30 @@ that runs on the nodes"). The node must:
 
 ## Design
 
-### The set and the repository
+### The mounts
 
-- **`HUGR_EXTENSIONS_DIR`** (default `/var/lib/hugr-node/extensions`): the set, mounted read-only, in duckdb's
-  extension-directory layout. A missing one fails the start, naming it.
-- **`HUGR_REPOSITORY`**: the platform repository's prefix, whose `.well-known/duckdb-extension-repo.json` names the
-  keys the set is signed with.
-  - On the platform the operator sets it to the orchestrator's `<node API>/extensions`.
-  - A node without the platform names any https prefix serving the discovery document, or a local folder holding it.
-  - Required.
-- **The keys never come from the set's own storage.** Whoever could write both could swap the key along with files
-  signed by their own (hugr-platform 021, Security).
+- **Two folders**, both read-only. hugr-platform 021 mounts them on the platform.
+  - `HUGR_EXTENSIONS_DIR` (default `/var/lib/hugr-node/extensions`): the set, in duckdb's extension-directory layout;
+  - `HUGR_REPOSITORY_DIR` (default `/var/lib/hugr-node/repository`): the discovery folder, whose
+    `.well-known/duckdb-extension-repo.json` names the key the set is signed with.
+
+  A missing one fails the start, naming it.
+- **They stay apart on purpose.** The key that checks the set does not come from where the set is written. On the
+  platform the set is a shared volume and the key a ConfigMap (hugr-platform 021, Security); a node without the
+  platform should keep the same split. If one storage held both, whoever could write it could swap the key along with
+  files signed by their own.
 - **055's start goes:**
   - the boot folder (`HUGR_BOOT_DIR`);
   - `HUGR_REPOSITORIES`, `HUGR_NODE_REPOSITORY` / `_VERSION` and `HUGR_HTTPFS_VERSION`;
   - the document's `repository` (step 4).
 
   A node given any of them refuses to start, naming it, so a stale pod template is not half-read.
-- **Without the platform**, `scripts/extension_store.py <out> <key.pem> <prefix> <extension>... [--httpfs]` replaces
-  `boot_repository.py`. It assembles:
-  - the set: each extension re-signed with the key, as `boot_repository.py` does today, then installed into the set by
-    duckdb's own CLI, so that duckdb writes the files and their `.info` naming `<prefix>`. httpfs is installed
-    `FROM core` as duckdb signed it;
-  - the discovery document for `<prefix>`, with the key's public half only.
+- **Without the platform**, `scripts/extension_store.py <out> <key.pem> <extension>... [--httpfs]` replaces
+  `boot_repository.py`. It assembles both folders:
+  - each extension re-signed with the key, as `boot_repository.py` does today;
+  - installed into the set by duckdb's own CLI, from a temporary repository, so that duckdb writes the files and their
+    `.info`. This is checked on 2026-12-11, hugr-platform 021;
+  - the discovery folder holds the key's public half only.
 
 ### The start (`docker/hugr-node-start`)
 
@@ -69,10 +68,10 @@ SET GLOBAL extension_directories = ['<HUGR_EXTENSIONS_DIR>'];   -- the only one:
 SET GLOBAL allow_extension_repositories = 'allowed';
 SET GLOBAL autoinstall_known_extensions = false;
 SET GLOBAL autoload_known_extensions = false;
-INSTALL httpfs FROM core;       -- a no-op on the set's file, signed by duckdb
-LOAD httpfs FROM core;
+CREATE OR REPLACE EXTENSION REPOSITORY platform WITH PREFIX '<HUGR_REPOSITORY_DIR>';
+INSTALL httpfs FROM platform;   -- a no-op on the store's file
+LOAD httpfs FROM platform;
 -- the CA and the server certificate check, as 055
-CREATE OR REPLACE EXTENSION REPOSITORY platform WITH PREFIX '<HUGR_REPOSITORY>';   -- the keys by discovery
 INSTALL hugr_node FROM platform;
 LOAD hugr_node FROM platform;
 PRAGMA hugr_node_run;
@@ -86,8 +85,6 @@ PRAGMA hugr_node_run;
   - Step 7's `lock_configuration` keeps them for the process's life.
 - **No VERSION.** The set holds one build of each extension. Its version is the orchestrator's, fixed by the group's
   set.
-- **The keys are read by discovery at each start,** after the CA is set, over TLS checked against it. `CREATE OR
-  REPLACE` re-pins them, so a rotation reaches a node at its next start.
 - **httpfs and `hugr_node` are in the set before the pod starts.** On the platform the orchestrator fills them from
   its configuration (021); without it, `extension_store.py` does. A set without them fails the start, naming the
   missing file.
@@ -152,10 +149,8 @@ the person itself.
 
 ## Security
 
-- **The node trusts one repository's keys**, the set's (on the platform, the platform's), read by discovery at each
-  start. `CREATE OR REPLACE` re-pins them. Unsigned extensions stay off.
-- **httpfs alone keeps duckdb's own signature,** checked by the key built into the duckdb binary. The orchestrator
-  still picks and verifies the build in the set.
+- **The node trusts one key**, the set's (on the platform, the platform's), read from the discovery folder at each
+  start. `CREATE OR REPLACE` re-pins it. Unsigned extensions stay off.
 - **The node can install nothing else.**
   - The only extension directory is read-only, set first and locked.
   - Checked on duckdb's own v2.0.1 CLI on 2026-12-11 (hugr-platform 021). These are all refused:
@@ -183,13 +178,12 @@ the person itself.
   - 403, 409 and 502 each refuse with the orchestrator's words, and store no item;
   - an update answered by a new set reports pending.
 - **The start script** (the e2e with `NODE_CLI`):
-  - a set and a discovery document assembled by the run (a key made for it, removed after signing), with the store
+  - a set and discovery folder assembled by the run (a key made for it, removed after signing), with the store
     read-only: the node starts, and every loaded extension's `install_path` is in the set;
   - the refusals:
-    - a missing set;
+    - a missing folder;
     - any of 055's variables;
     - a discovery document with another key;
-    - `HUGR_REPOSITORY` unset;
     - a set without `hugr_node`;
   - `scripts/extension_store.py`'s set loads with unsigned extensions off;
   - without an orchestrator, a profile item the set lacks fails as missing, and its `CLUSTER INSTALL` is refused.
