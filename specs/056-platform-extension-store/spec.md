@@ -43,6 +43,10 @@ that runs on the nodes"). The node must:
     `.well-known/duckdb-extension-repo.json` names the key the set is signed with.
 
   A missing one fails the start, naming it.
+- **They stay apart on purpose.** The key that checks the set does not come from where the set is written. On the
+  platform the set is a shared volume and the key a ConfigMap (hugr-platform 021, Security); a node without the
+  platform should keep the same split. If one storage held both, whoever could write it could swap the key along with
+  files signed by their own.
 - **055's start goes:**
   - the boot folder (`HUGR_BOOT_DIR`);
   - `HUGR_REPOSITORIES`, `HUGR_NODE_REPOSITORY` / `_VERSION` and `HUGR_HTTPFS_VERSION`;
