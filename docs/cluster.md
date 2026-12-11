@@ -163,6 +163,11 @@ those roles can see (`CLUSTER SET SOURCES … IN GROUP`, above).
   - A listing never wakes a source: it is listed `not attached`. Until a statement reads the source, an object read
     live from it (no declared column list) is listed without columns. A client that loads the catalog whole (a
     quack client) sees it that way, so declare the columns of the objects such a source holds.
+  - **A client attaches them first** (duckdb-acl spec 210): `SELECT attach_lazy_sources('<catalog>')` attaches now
+    every lazy source the catalog's objects are over, for a client that lists before it reads - a quack client's
+    `ATTACH`, dbt's introspection (its `on-run-start`). The role is granted the function by name (`ACL ADMIN GRANT
+    FUNCTION attach_lazy_sources TO ROLE etl`) and must read the catalog; it answers how many sources it attached,
+    never which.
 - **Detached when idle.** With `IDLE`, the tick detaches the source once no statement has read it for that long and
   no transaction uses it. A running statement or an open transaction keeps it attached, and the next tick tries
   again. Without `IDLE` it stays attached until the node stops. Only what the node took is detached: a source it
