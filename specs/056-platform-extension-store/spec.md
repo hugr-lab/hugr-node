@@ -1,13 +1,15 @@
-# Spec 056: a platform node loads its extensions from the platform's store
+# Spec 056: a node loads its extensions from a mounted store, the boot folder goes
 
 - **Status**: draft
 - **Date**: 2026-12-11
 
 ## Summary
 
-This is the node's side of hugr-platform spec 021 (accepted 2026-12-11).
-- **On the platform, a node installs nothing by itself.** Its only extension directory is one set of the platform's
-  store, mounted read-only.
+This is the node's side of hugr-platform spec 021 (accepted 2026-12-11). It replaces spec 055's boot folder and
+repositories (the owner, 2026-12-11: 055's start was temporary, and a boot folder makes no sense once the extensions
+and the key are mounted).
+- **A node installs nothing by itself.** Its only extension directory is a mounted set, read-only: one set of the
+  platform's store, or a set assembled by hand for a node without the platform.
 - **It trusts one repository, `platform`.** It creates that repository from a discovery folder that names the
   platform's public key.
 - **Everything comes from `platform`.** httpfs, `hugr_node`, the catalog's extensions and the profile's are all
@@ -15,7 +17,8 @@ This is the node's side of hugr-platform spec 021 (accepted 2026-12-11).
 - **The orchestrator fetches.** Before a catalog extension or a profile item is installed, the node asks the
   orchestrator to ensure it in the store. The orchestrator fetches it from the source the item names, verifies it and
   re-signs it.
-- **A standalone node** (no platform) stays as in spec 055.
+- **A node without an orchestrator** asks nobody. Its set must already hold what it needs, and a missing extension
+  fails as missing.
 
 ## Problem
 
@@ -32,19 +35,28 @@ that runs on the nodes"). The node must:
 
 ## Design
 
-### Platform mode
+### The mounts
 
-- **The pod sets two variables** (hugr-platform 021 mounts both read-only):
-  - `HUGR_EXTENSIONS_DIR`: the group's set, `/var/lib/hugr-node/extensions`;
-  - `HUGR_PLATFORM_REPOSITORY_DIR`: the discovery folder, `/var/lib/hugr-node/repository`.
-- **Either both or neither.** With both, the node is in platform mode. With neither, it runs 055's start. One without
-  the other is refused at start.
-- **In platform mode these are refused:**
-  - `HUGR_BOOT_DIR`, `HUGR_REPOSITORIES`, `HUGR_NODE_REPOSITORY` and `HUGR_HTTPFS_VERSION`, since the store decides
-    what is there;
-  - a document without `extensions`, or naming a repository other than `platform`.
+- **Two folders**, both read-only. hugr-platform 021 mounts them on the platform.
+  - `HUGR_EXTENSIONS_DIR` (default `/var/lib/hugr-node/extensions`): the set, in duckdb's extension-directory layout;
+  - `HUGR_REPOSITORY_DIR` (default `/var/lib/hugr-node/repository`): the discovery folder, whose
+    `.well-known/duckdb-extension-repo.json` names the key the set is signed with.
 
-### The start (`docker/hugr-node-start`, platform mode)
+  A missing one fails the start, naming it.
+- **055's start goes:**
+  - the boot folder (`HUGR_BOOT_DIR`);
+  - `HUGR_REPOSITORIES`, `HUGR_NODE_REPOSITORY` / `_VERSION` and `HUGR_HTTPFS_VERSION`;
+  - the document's `repository` (step 4).
+
+  A node given any of them refuses to start, naming it, so a stale pod template is not half-read.
+- **Without the platform**, `scripts/extension_store.py <out> <key.pem> <extension>... [--httpfs]` replaces
+  `boot_repository.py`. It assembles both folders:
+  - each extension re-signed with the key, as `boot_repository.py` does today;
+  - installed into the set by duckdb's own CLI, from a temporary repository, so that duckdb writes the files and their
+    `.info`. This is checked on 2026-12-11, hugr-platform 021;
+  - the discovery folder holds the key's public half only.
+
+### The start (`docker/hugr-node-start`)
 
 ```sql
 SET GLOBAL secret_directory = '/dev/null/hugr-node-keeps-no-secrets';
@@ -52,7 +64,7 @@ SET GLOBAL extension_directories = ['<HUGR_EXTENSIONS_DIR>'];   -- the only one:
 SET GLOBAL allow_extension_repositories = 'allowed';
 SET GLOBAL autoinstall_known_extensions = false;
 SET GLOBAL autoload_known_extensions = false;
-CREATE OR REPLACE EXTENSION REPOSITORY platform WITH PREFIX '<HUGR_PLATFORM_REPOSITORY_DIR>';
+CREATE OR REPLACE EXTENSION REPOSITORY platform WITH PREFIX '<HUGR_REPOSITORY_DIR>';
 INSTALL httpfs FROM platform;   -- a no-op on the store's file
 LOAD httpfs FROM platform;
 -- the CA and the server certificate check, as 055
@@ -69,8 +81,9 @@ PRAGMA hugr_node_run;
   - Step 7's `lock_configuration` keeps them for the process's life.
 - **No VERSION.** The set holds one build of each extension. Its version is the orchestrator's, fixed by the group's
   set.
-- **The store's ensure** of httpfs and `hugr_node` happens before the pod starts: the orchestrator fills them from its
-  configuration (021). A set without them fails the start, naming the missing file, and the pod restarts.
+- **httpfs and `hugr_node` are in the set before the pod starts.** On the platform the orchestrator fills them from
+  its configuration (021); without it, `extension_store.py` does. A set without them fails the start, naming the
+  missing file.
 
 ### The document
 
@@ -78,10 +91,10 @@ hugr-platform 021 adds the following, names only.
 - **`extensions`:**
   - `repository`: `platform`;
   - `sources`: the platform's source names.
-- **`catalog.extensions`:** each entry's `repository` is its source. In platform mode that is a name in
-  `extensions.sources`.
-- **The document's `repository`** (055: kista's prefix, created at step 4) is absent in platform mode. Step 4 creates
-  nothing.
+- **`catalog.extensions`:** each entry's `repository` is its source, a name in `extensions.sources`.
+- **The document's `repository`** (055: kista's prefix, created at step 4) goes. Step 4 goes with it.
+- **A document without `extensions`** is refused, and so is one naming a repository other than `platform`. Nothing
+  released depends on version 2 without it, and there is no backward compatibility before the release.
 
 ### Ensure, before each install
 
@@ -97,12 +110,15 @@ token, as the heartbeat does.
   - **502**, the fetch or the verification failed: refused with its reason.
   - **503**: retried with backoff, up to a bound. Past it the statement or the start fails.
 - **The wait.** A fetch may take a while: the call waits up to `HUGR_ENSURE_TIMEOUT` (default 300 s).
+- **Without an orchestrator** (`HUGR_ORCHESTRATOR` unset), nothing is asked:
+  - `INSTALL … FROM platform` finds the set's file or fails as missing;
+  - a `CLUSTER INSTALL` of an extension the set lacks is refused, naming it, before any item is written.
 - **Where ensure is called:**
   - **Bootstrap step 5:** each catalog extension, then `INSTALL <name> FROM platform` and `LOAD <name> FROM platform`.
   - **The profile's items** at the start (`ClusterItemApplyStatements`): each extension item, then the same two
     statements.
   - **`ACL CLUSTER INSTALL | UPDATE EXTENSION <name> [VERSION '<v>'] [FROM <source>]`:**
-    - an `INSTALL` needs `FROM` in platform mode (the owner, 2026-12-11: an install names its source explicitly);
+    - an `INSTALL` needs `FROM` (the owner, 2026-12-11: an install names its source explicitly);
     - an `UPDATE` without `FROM` keeps the item's source (spec 019);
     - the source must be in `extensions.sources`, and an unknown one is refused before the orchestrator is asked;
     - the item is stored as `{source, version}`, written as `{"repository": <source>, …}` as today, only after
@@ -125,12 +141,12 @@ the person itself.
   `install_mode` is `REPOSITORY` and the repository is `platform` whatever the item's source. The item's source is
   shown, not compared.
 - **The trusted-repository check** of `CLUSTER UPDATE` without `FROM` (spec 019, an update keeps what it does not
-  name) reads `extensions.sources` in platform mode, instead of the node's created repositories.
+  name) reads `extensions.sources`, instead of the node's created repositories.
 
 ## Security
 
-- **The node trusts one key**, the platform's, read from the discovery folder at each start. `CREATE OR REPLACE`
-  re-pins it. Unsigned extensions stay off.
+- **The node trusts one key**, the set's (on the platform, the platform's), read from the discovery folder at each
+  start. `CREATE OR REPLACE` re-pins it. Unsigned extensions stay off.
 - **The node can install nothing else.**
   - The only extension directory is read-only, set first and locked.
   - Checked on duckdb's own v2.0.1 CLI on 2026-12-11 (hugr-platform 021). These are all refused:
@@ -147,30 +163,39 @@ the person itself.
 ## Testing
 
 - **`test/sql/agent/hugr_node_bootstrap.test`:**
-  - the platform-mode plan: step 4 creates nothing, and step 5 is ensure, then `INSTALL` and `LOAD … FROM platform`
-    for each catalog extension;
-  - a document without `extensions` refused in platform mode;
+  - the plan: no step 4, and step 5 is ensure, then `INSTALL` and `LOAD … FROM platform` for each catalog extension
+    (no ensure without an orchestrator);
+  - a document without `extensions` refused, and one with `repository` refused;
   - a catalog entry naming an unknown source refused.
 - **The cluster rules:**
   - `CLUSTER INSTALL EXTENSION x FROM core`: one ensure (a fake orchestrator), then the item;
-  - an install without `FROM` refused in platform mode; an update without it keeps the item's source;
+  - an install without `FROM` refused; an update without it keeps the item's source;
   - an unknown source refused without calling the orchestrator;
   - 403, 409 and 502 each refuse with the orchestrator's words, and store no item;
   - an update answered by a new set reports pending.
 - **The start script** (the e2e with `NODE_CLI`):
   - a set and discovery folder assembled by the run (a key made for it, removed after signing), with the store
     read-only: the node starts, and every loaded extension's `install_path` is in the set;
-  - the refusals: one of the two variables alone; `HUGR_REPOSITORIES` beside them; a discovery document with another
-    key; a set without `hugr_node`.
-- **`platform.extension_sources` and `platform.extension_store`:** read from a fake orchestrator; refused without the
-  `cluster` scope.
+  - the refusals:
+    - a missing folder;
+    - any of 055's variables;
+    - a discovery document with another key;
+    - a set without `hugr_node`;
+  - `scripts/extension_store.py`'s set loads with unsigned extensions off;
+  - without an orchestrator, a profile item the set lacks fails as missing, and its `CLUSTER INSTALL` is refused.
+- **`platform.extension_sources` and `platform.extension_store`:**
+  - read from a fake orchestrator;
+  - refused without the `cluster` scope;
+  - without an orchestrator, `extension_sources` is empty and `extension_store` lists the set's own files.
 - **The platform's demo** (hugr-platform 021) is the end-to-end proof on Kubernetes.
 
 ## Alternatives considered
 
 - **The node fetching through the orchestrator over https into its own directory:** a copy per pod, which the owner
   ruled out.
-- **Keeping 055's repositories beside the store:** a node would trust their keys again, against 021.
+- **Keeping 055's start beside the mounts**, for a node without the platform: two starts to keep, and a node
+  trusting its repositories' keys again, against 021. The owner ruled 055's start temporary (2026-12-11).
+  `extension_store.py` gives a node without the platform the same two folders.
 - **Translating `FROM core` to `FROM platform` silently with no ensure:** an item would load whatever the set happens
   to hold, and a missing one would fail only at the next start.
 
