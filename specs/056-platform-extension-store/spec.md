@@ -47,6 +47,12 @@ that runs on the nodes"). The node must:
   platform the set is a shared volume and the key a ConfigMap (hugr-platform 021, Security); a node without the
   platform should keep the same split. If one storage held both, whoever could write it could swap the key along with
   files signed by their own.
+- **A local file, read once, at the start.** Every extension carries the set's signature, httpfs included (the owner,
+  2026-12-11: a signature is what the administrator approved, and even a core extension may carry an exploit).
+  - So the keys must be known before httpfs loads, and a local file is the only way. duckdb reads an http or https
+    prefix only through httpfs.
+  - The node reads the file only when it creates `platform` at its start. A new key reaches it by a roll, which
+    hugr-platform 021 starts when the keys change.
 - **055's start goes:**
   - the boot folder (`HUGR_BOOT_DIR`);
   - `HUGR_REPOSITORIES`, `HUGR_NODE_REPOSITORY` / `_VERSION` and `HUGR_HTTPFS_VERSION`;
