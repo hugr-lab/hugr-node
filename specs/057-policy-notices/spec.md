@@ -1,6 +1,6 @@
 # Spec 057: a node tells the orchestrator its policy writes, and hears the others'
 
-- **Status**: draft
+- **Status**: accepted (2026-12-13)
 - **Date**: 2026-12-12
 
 ## Summary
