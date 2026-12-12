@@ -32,6 +32,7 @@
 #  13. a dropped resource group drains both by themselves, and recreating it resumes them;
 #  14. the heartbeat's node_id is the document's label, and the load report carries it as acl_node_label;
 #  14b. the orchestrator's scale-down (its heartbeat answer) drains one node, and its end resumes it (spec 045).
+#  14c. both nodes listen for the platform's policy notices, the orchestrator answering (spec 057).
 # Then the first policy (spec 015), on a catalog schema nobody wrote yet:
 #  15. the first node writes it (an issuer, the console's client, platform_admin, the resource groups) and serves;
 #  16. the second node finds it and writes nothing;
@@ -547,14 +548,41 @@ operator_sql() { # <sql>...
 	sed -n 's/^version://p' "$TMP/operator.log"
 }
 operator_sql "ACL ADMIN CREATE RESOURCE GROUP e2e;" "ACL ADMIN CLUSTER SET memory_limit = '500GB';" >/dev/null
+# spec 057: the store's policy version (in a schema), and the newest version a node reported to the orchestrator
+stored_version() { # <schema>
+	{
+		echo "LOAD '$PGEXT';"
+		echo "ATTACH 'host=127.0.0.1 port=$PG_PORT dbname=postgres user=postgres password=pg-e2e' AS pg (TYPE postgres);"
+		echo "SELECT \"value\" FROM pg.$1.meta WHERE \"key\" = 'policy_version';"
+	} | "$DUCKDB" -no-agent -unsigned -bail -csv -noheader 2>&1 | tail -1
+}
+last_report() { # <label>
+	python3 - "$TMP/reports.jsonl" "$1" <<'PY'
+import json, sys
+last = ""
+try:
+    for line in open(sys.argv[1]):
+        report = json.loads(line)
+        if report["node"] == sys.argv[2]: last = str(report["version"])
+except FileNotFoundError:
+    pass
+print(last)
+PY
+}
 
 # the projected tokens' stand-ins: a token per node, and the label the orchestrator answers it with
 printf 'orch-token-a' >"$TMP/orch-token-a"
 printf 'orch-token-b' >"$TMP/orch-token-b"
+printf 'orch-token-operator' >"$TMP/orch-token-operator" # spec 057: a report of a write made outside the nodes
 cat >"$TMP/orch.py" <<'PY'
-import http.server, json, os, ssl, sys
-set_files, ts_host, issuer, cert, key, port, beats, overlay, ensures, duckdb = sys.argv[1:11]
+import http.server, json, os, ssl, sys, threading, urllib.parse
+set_files, ts_host, issuer, cert, key, port, beats, overlay, ensures, duckdb, reports, polls = sys.argv[1:13]
 labels = {"Bearer orch-token-a": "hugr-node-e2e-a", "Bearer orch-token-b": "hugr-node-e2e-b"}
+# spec 057 (hugr-platform spec 023's node API): the platform's notice - {0, -1} before any report - and the long polls
+# waiting on it, held 3 s here (the orchestrator's 25 s) so a stopping node is not kept waiting
+notice = {"seq": 0, "version": -1}
+moved = threading.Condition()
+HOLD = 3.0
 class Handler(http.server.BaseHTTPRequestHandler):
     def answer(self, status, body=b"", kind="application/json"):
         self.send_response(status); self.send_header("Content-Length", str(len(body)))
@@ -565,6 +593,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         label = labels.get(self.headers.get("Authorization"))
         if not label: return self.answer(401)
+        url = urllib.parse.urlsplit(self.path)
+        if url.path == "/v1/policy-notices":   # spec 057: the newest notice once its seq is not `after`, else 204
+            with open(polls, "a") as f: f.write(label + "\n")
+            after = urllib.parse.parse_qs(url.query).get("after")
+            with moved:
+                if after is not None:
+                    moved.wait_for(lambda: notice["seq"] != int(after[0]), timeout=HOLD)
+                answer = None if after is not None and notice["seq"] == int(after[0]) else json.dumps(notice).encode()
+            return self.answer(204) if answer is None else self.answer(200, answer)
         if self.path == "/v1/extensions/sources":   # spec 056: platform.extension_sources
             return self.answer(200, json.dumps({"sources": [{"name": "core", "url": "https://extensions.duckdb.org",
                 "keys": "core", "auth": "", "auth_state": "public", "last_fetch": None}]}).encode())
@@ -587,7 +624,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         label = labels.get(self.headers.get("Authorization"))
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        if self.path == "/v1/policy-written" and self.headers.get("Authorization") == "Bearer orch-token-operator":
+            label = "operator"
         if not label: return self.answer(401)
+        if self.path == "/v1/policy-written":   # spec 057: a node's report, relayed to every long poll
+            version = json.loads(body)["version"]
+            with open(reports, "a") as f: f.write(json.dumps({"node": label, "version": version}) + "\n")
+            with moved:
+                notice["seq"] += 1
+                notice["version"] = max(notice["version"], version)
+                moved.notify_all()
+            return self.answer(204)
         if self.path == "/v1/extensions":   # spec 056: the store holds what this run assembled, from core alone
             ask = json.loads(body)
             with open(ensures, "a") as f: f.write(json.dumps(dict(ask, node=label)) + "\n")
@@ -614,7 +661,7 @@ server.socket = ctx.wrap_socket(server.socket, server_side=True)
 server.serve_forever()
 PY
 python3 "$TMP/orch.py" "$SET_FILES" "$TS_HOST" "$ISSUER" "$TMP/tls.crt" "$TMP/tls.key" "$ORCH_PORT" "$TMP/beats.jsonl" \
-	"$TMP/doc-overlay.json" "$TMP/ensures.jsonl" "$ddb_version" &
+	"$TMP/doc-overlay.json" "$TMP/ensures.jsonl" "$ddb_version" "$TMP/reports.jsonl" "$TMP/polls.log" &
 ORCH_PID=$!
 for _ in $(seq 50); do curl -s -o /dev/null --cacert "$TMP/ca.pem" "https://127.0.0.1:$ORCH_PORT/" && break; sleep 0.1; done
 
@@ -700,6 +747,16 @@ for label in hugr-node-e2e-a hugr-node-e2e-b; do
 		fail "$label does not report its memory_limit and threads cut to the pod: $(beat "$label" 'b["drift"]')"
 done
 echo "ok: each heartbeat names its node by the document's label, the load report carries it, nothing is pending, the cut is drift"
+
+# spec 057: both nodes keep a long poll open for the platform's policy notices, and the orchestrator answers it - no
+# node falls back to reading the store every interval
+for node in a b; do
+	listens() { grep -q "hugr-node-e2e-$node" "$TMP/polls.log" 2>/dev/null; }
+	wait_for 10 listens || fail "node $node does not listen for the platform's policy notices"
+	! grep -q 'policy notices: the orchestrator cannot be reached' "$TMP/node-$node.log" ||
+		fail "node $node fell back to reading the store every interval: $(grep 'policy notices' "$TMP/node-$node.log")"
+done
+echo "ok: both nodes listen for the platform's policy notices"
 
 HOT="$(operator_sql "ACL ADMIN CLUSTER ATTACH ':memory:' AS e2e_hot (TYPE duckdb);")"
 for node in a b; do
@@ -892,6 +949,7 @@ cat >"$TMP/doc-overlay.json" <<EOF
                   "clients": [{"name": "console", "client_id": "hugr-console"}], "administrators": "hugr-admins",
                   "resource_groups": [{"name": "first", "default": true}, {"name": "second"}]}}
 EOF
+: >"$TMP/reports.jsonl" # this part's reports only
 start_orchestrated_node a "$FLIGHT_A_PORT" "$TMP/node-a-first.log"
 grep_ready() { grep -q 'hugr_node: ready' "$TMP/node-a-first.log"; }
 wait_for 90 grep_ready || {
@@ -901,6 +959,15 @@ wait_for 90 grep_ready || {
 grep -q 'step 5 first policy: written - issuer platform_idp, 1 client(s), 2 resource group(s)' "$TMP/node-a-first.log" ||
 	fail "the first node did not write the first policy"
 echo "ok: the first node on an empty catalog wrote the first policy and serves"
+# spec 057: the node tells the orchestrator the version its writes made - the first policy's, once it serves
+reported_by_a() {
+	local v
+	v="$(stored_version acl_first)"
+	[ -n "$v" ] && [ "$(last_report hugr-node-e2e-a)" = "$v" ]
+}
+wait_for 10 reported_by_a ||
+	fail "node a did not report the version its first policy made ($(stored_version acl_first)): $(cat "$TMP/reports.jsonl")"
+echo "ok: the first node reported the version its first policy made to the orchestrator"
 
 # spec 035 stage 2: a lazy source, written on node a by the administrator over Flight - before node b starts, so its
 # bootstrap reads it
@@ -944,6 +1011,10 @@ if [ -n "$LAZY_ADBC" ]; then
 		"SELECT state FROM platform.drift WHERE name = 'e2e_lazy'")"
 	[[ "$got" != *ERROR* && "$got" == *same ]] ||
 		fail "a policy write over the lazy source did not have it attached on node a: $got"
+	# spec 057: an administrator's write through node a is reported with the version it made
+	wait_for 10 reported_by_a ||
+		fail "node a did not report its administrator's write ($(stored_version acl_first)): $(cat "$TMP/reports.jsonl")"
+	echo "ok: node a reported its administrator's policy write to the orchestrator"
 fi
 # spec 048: the node locked its configuration at step 7 - a client still SETs what spec 068 leaves it, on its session
 if [ -n "$LAZY_ADBC" ]; then
@@ -988,6 +1059,43 @@ grep -q 'token rejected: no client of issuer "platform_idp" accepts this token' 
 	fail "a token of another application was not refused"
 }
 echo "ok: the administrators' token from the console's client holds cluster, policy and passthrough; from another application it is refused"
+
+# spec 057: a role and its mapping written straight into the store by another process - nobody reports it, so node b,
+# told of writes instead of polling (acl_policy_notices), keeps the policy it holds; a notice relayed to it, and its next
+# statement reads the store
+if [ -n "$LAZY_ADBC" ]; then
+	mapped_on_b() { # a statement on node b under a token whose claim only the new mapping knows
+		local token
+		token="$(python3 "$TMP/mint.py" "$TMP/idp-key.pem" "$IDP" api://hugr hugr-console '["hugr-notice"]')"
+		python3 "$TMP/flight_sql.py" "$FLIGHT_B_PORT" "$token" "SELECT 'mapped:' || 42" 2>&1 | redact
+	}
+	# node b holds its identity policy from here on (acl reads it once per version): the claim maps to nothing yet
+	got="$(mapped_on_b)"
+	[[ "$got" == *"acl: authentication failed"* ]] || fail "a claim no mapping knows was not refused on node b: $got"
+	{
+		echo "LOAD '$PGEXT';"
+		echo "ATTACH 'host=127.0.0.1 port=$PG_PORT dbname=postgres user=postgres password=pg-e2e' AS pg (TYPE postgres);"
+		echo "SELECT acl_use_db('pg', 'acl_first');"
+		echo "SET GLOBAL acl_allow_anonymous_admin = true;"
+		echo "ACL ADMIN CREATE ROLE e2e_notice;"
+		echo "ACL ADMIN MAP CLAIM 'hugr-notice' FROM CLIENT console TO ROLE e2e_notice;"
+	} >"$TMP/notice.sql"
+	"$DUCKDB" -no-agent -unsigned -bail -csv -noheader <"$TMP/notice.sql" >"$TMP/notice.log" 2>&1 || {
+		redact <"$TMP/notice.log" >&2
+		fail "the role could not be written into the store"
+	}
+	NOTICE_VERSION="$(stored_version acl_first)"
+	sleep 2 # longer than acl's poll interval: a node that polled would have read the write by now
+	got="$(mapped_on_b)"
+	[[ "$got" == *"acl: authentication failed"* ]] ||
+		fail "node b read a write nobody told it of (is acl_policy_notices off?): $got"
+	curl -sf -o /dev/null --cacert "$TMP/ca.pem" -H "Authorization: Bearer $(cat "$TMP/orch-token-operator")" \
+		-H 'Content-Type: application/json' -d "{\"version\": $NOTICE_VERSION}" \
+		"https://127.0.0.1:$ORCH_PORT/v1/policy-written" || fail "the orchestrator did not take the report"
+	mapped() { [[ "$(mapped_on_b)" == *mapped:42* ]]; }
+	wait_for 5 mapped || fail "node b did not read the role once told: $(mapped_on_b)"
+	echo "ok: a role written to the store by another process - node b does not read it untold, and a notice relayed to it makes its next statement read it"
+fi
 
 if [ -n "$LAZY_ADBC" ]; then
 	! grep -q "e2e_lazy" "$TMP/node-b-first.log" || fail "node b attached the lazy source (bootstrap or tick)"

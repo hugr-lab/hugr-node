@@ -1,6 +1,6 @@
 # Spec 057: a node tells the orchestrator its policy writes, and hears the others'
 
-- **Status**: accepted (2026-12-13)
+- **Status**: implemented (2026-12-13)
 - **Date**: 2026-12-12
 
 ## Summary
@@ -91,6 +91,41 @@ answer.
   see a role written to the store by another process.
 - **The platform's demo** (hugr-platform spec 023) is the two-node proof: a role made on one node is seen on another
   within two seconds.
+
+## As built (2026-12-13)
+
+Where the text above left a choice open, the code took these (`src/hugr_node_notices.cpp`, `PolicyNoticeRelay`):
+
+- **When.** The hook is installed before step 5, so the first policy's version is reported too; the threads start
+  just before the doors open, and stop after the doors have stopped, so the sessions a node drains are still told of
+  the platform's writes. A version noted before the threads start is reported when they do.
+- **Three threads, one lock of their own.** The sender, the listener, and the fallback apart from the listener: a poll
+  that waits for its timeout would otherwise hold the `-1`s back. No thread holds the lock across a request, and none
+  calls into acl under it, so the hook (under acl's write lock) only waits for a few instructions. Nothing escapes a
+  thread: a listener that ends by an error leaves the fallback running, never a node that is told nothing.
+- **Timeouts and backoff.** A report waits 5 s; a long poll 30 s (the orchestrator's 25 s hold and a margin). A failed
+  report, and a poll that got no answer, are tried again after 1 s, doubling, at most 10 s. The fallback's period is
+  `acl_version_check_interval`, read each time, at least 100 ms.
+- **What counts as no answer:** no connection, a timeout, any status but 200 and 204, and a 200 whose body is not
+  `{"seq": S, "version": V}`. An orchestrator without the routes (404) leaves the node on the fallback, which is
+  acl's poll; the log says so once, and again when the orchestrator answers.
+- **A poll that hangs** is known only at its timeout, 30 s: until then the node cannot tell it from the orchestrator
+  holding it, and is told of nothing.
+- **At the stop** the sender reports a version it has not reported yet once more, and the listener ends with its open
+  poll (within the orchestrator's 25 s; the pod's grace is the drain deadline and 30 s).
+- **`acl_policy_notices` is a hardening setting** (`HARDENING_SETTINGS`): a profile item may not set it. Notices
+  turned on where nobody relays them would leave the node on its old grants; turned off they would only cost.
+- **Tests:** `test/cpp/test_hugr_node_notices.cpp` (the C++ list above, a 404 orchestrator, the stop);
+  `test/sql/agent/hugr_node_bootstrap.test` (step 1 with and without an orchestrator);
+  `test/sql/cluster/acl_cluster_profile.test` (the setting refused as a profile item); `test/e2e/bootstrap/run.sh`
+  (the fake orchestrator relays reports to the long polls: both nodes listen without falling back; node a reports its
+  first policy and an administrator's write; node b does not read a role written by another process until a notice
+  is relayed, then does). The e2e verifies a token on node b before the role is written: acl reads a part of the
+  policy (here the identity model) the first time a statement needs it, at the store's state then, so a node that had
+  never read it would see the role untold.
+- **Left as spec 213 has it:** a write whose report never reaches the orchestrator (its node stopped first, or every
+  report was refused) is read by the other nodes at the next notice, or the next time a read of theirs finds the store
+  moved.
 
 ## Alternatives considered
 

@@ -331,6 +331,7 @@ SELECT step, sql FROM hugr_node_bootstrap_plan('{"version": 2, "node_group": "et
 1 hardening	SET GLOBAL tresor_http_client = 'duckdb'
 1 hardening	SET GLOBAL enable_server_cert_verification = true
 1 hardening	SET GLOBAL acl_metrics_endpoint = true
+1 hardening	SET GLOBAL acl_policy_notices = true
 1 hardening	SET GLOBAL temp_directory = '/var/lib/hugr-node/tmp'
 2 bootstrap document	-- GET https://hugr-platform.hugr.svc:8443/v1/bootstrap with Authorization: Bearer <the content of /var/run/secrets/hugr/orchestrator/token>
 3 tresor	CREATE SECRET hugr_node_identity (TYPE tresor, SCOPE 'tresor:tresor.example:443', FLOW 'federated', ISSUER 'https://login.example/t/v2.0', CLIENT_ID 'etl-app', ASSERTION_FILE '/var/run/secrets/hugr/idp/token', OAUTH_SCOPE 'api://tresor/.default')
@@ -360,6 +361,21 @@ CREATE MACRO orchestrated_env() AS '{"HUGR_ORCHESTRATOR": "https://o", "HUGR_ORC
 # a pod that says nothing about its resources gets no engine line (DuckDB's own defaults stay)
 query I
 SELECT count(*) FROM hugr_node_bootstrap_plan(doc_v2(), environment := orchestrated_env()) WHERE step = '6 engine';
+----
+0
+
+# spec 057: the orchestrator relays the platform's policy writes, so a node that has one reads the store only when told
+# (acl_policy_notices) - set at step 1, before step 7 locks it; a standalone node has nobody to tell it and keeps acl's
+# poll
+query II
+SELECT step, sql FROM hugr_node_bootstrap_plan(doc_v2(), environment := orchestrated_env()) WHERE sql LIKE '%acl_policy_notices%';
+----
+1 hardening	SET GLOBAL acl_policy_notices = true
+
+query I
+SELECT count(*) FROM hugr_node_bootstrap_plan('{"version": 1, "extensions": {"repository": "platform", "sources": ["core"]},
+  "catalog": {"type": "duckdb", "path": "/data/policy.duckdb", "secret": "unused"}}', environment := plan_env())
+WHERE sql LIKE '%acl_policy_notices%';
 ----
 0
 

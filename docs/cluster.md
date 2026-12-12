@@ -294,7 +294,8 @@ in its heartbeat; the orchestrator rolls the nodes (hugr-node spec 010, hugr-pla
   `acl_quack_authentication_function` / `acl_quack_authorization_function`,
   `enable_server_cert_verification` / `enable_curl_server_cert_verification`, `disabled_filesystems` - and
   (spec 010) `temp_directory` (the pod's spill volume), `httpfs_client_implementation` and `redact_http_logs` (the
-  path the node's tokens travel).
+  path the node's tokens travel) - and (spec 057) `acl_policy_notices`: whether the node reads the policy catalog
+  every second or when the orchestrator tells it of a write is its bootstrap's ([Policy writes](node.md#policy-writes)).
   Only a GLOBAL setting may be profiled.
 - **Extensions come from the platform's store** (spec 056, hugr-platform spec 021). `FROM` names the extension's
   source, one of the platform's - its bootstrap document's `extensions.sources` (`core`, `community`, a kista
