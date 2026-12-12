@@ -98,10 +98,10 @@ PRAGMA hugr_node_run;
 ### The document
 
 hugr-platform 021 adds the following, names only.
-- **`extensions`:**
-  - `repository`: `platform`;
-  - `sources`: the platform's source names.
-- **`catalog.extensions`:** each entry's `repository` is its source, a name in `extensions.sources`.
+- **`extensions`:** `{"repository": "platform", "sources": [<the platform's source names>]}`.
+- **`catalog.extensions`:** `[{"name", "repository", "version"}]`, each entry's `repository` its source, a name in
+  `extensions.sources`. Without the list the node resolves the catalog's scanner from the secret's type, as 054 does,
+  and its source is `core` (`community` for mssql), which must be in `extensions.sources`.
 - **The document's `repository`** (055: kista's prefix, created at step 4) goes. Step 4 goes with it.
 - **A document without `extensions`** is refused, and so is one naming a repository other than `platform`. Nothing
   released depends on version 2 without it, and there is no backward compatibility before the release.
@@ -111,9 +111,12 @@ hugr-platform 021 adds the following, names only.
 The agent calls `POST /v1/extensions` on the orchestrator, through its existing `OrchestratorRequest` with the pod's
 token, as the heartbeat does.
 - **The request:** `{name, source, version?, update, duckdb, platform}`. `duckdb` and `platform` are the node's own,
-  `PRAGMA version` and `PRAGMA platform`.
+  `PRAGMA version` and `PRAGMA platform`. The wire shapes are hugr-platform 021's "The node API's routes":
+  `{"name", "source", "version", "update", "duckdb", "platform"}` (`version` empty when none is asked); a 200 is
+  `{"name", "source", "version", "set", "next_start"}`; a refusal is one sentence of `text/plain`.
 - **The answers:**
-  - **200**, present or fetched: the agent installs and loads `FROM platform`.
+  - **200**, present or fetched: the agent installs and loads `FROM platform`. With `next_start` true (an update
+    that made a new set), it installs nothing now and reports the item pending.
   - **403**, a source the platform does not trust: refused in the orchestrator's words.
   - **409**, the set holds another source or version: refused with what is there. An update makes a new set and
     answers that the item applies at the node's next start.
@@ -137,7 +140,8 @@ token, as the heartbeat does.
 
 ### Reading the store from SQL
 
-In the `platform` catalog, under the `cluster` scope, read from the orchestrator with `GET` through the node API:
+In the `platform` catalog, under the `cluster` scope, read from the orchestrator with `GET` through the node API
+(`/v1/extensions/sources` and `/v1/extensions/store`, shapes in hugr-platform 021):
 - `platform.extension_sources`: name, URL, key mode, auth (public, or the secret's name and state) and last fetch;
 - `platform.extension_store`: the node's set, and its entries with their provenance from the manifest.
 
