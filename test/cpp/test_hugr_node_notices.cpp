@@ -275,6 +275,7 @@ int main() {
 		Scenario("a relayed notice reaches PolicyNotice, and the next statement reads the store", [&] {
 			FakeOrchestrator fake;
 			Told told;
+			fake.hold_ms = 60000; // no 204 here: its -1 is the next scenario's
 			auto relay = relay_over(fake, told);
 			relay->Start();
 			Check(Eventually(2000, [&]() { return told.Count(-1) == 1; }),
@@ -293,11 +294,28 @@ int main() {
 			      "the next statement read the store: version " + std::to_string(store->PolicyVersion()));
 			Check(fake.With([&]() { return fake.polls.back() == "/v1/policy-notices?after=1"; }),
 			      "the next poll waits after the orchestrator's seq");
-			// the long poll's hold ends with a 204: the listener asks again, nothing is told
-			auto size = told.Size();
-			SleepMs(500);
-			Check(told.Size() == size && fake.With([&]() { return fake.polls.size() >= 3; }),
-			      "a 204 asks again at once and tells acl nothing");
+			release(fake);
+			relay->Stop();
+		});
+
+		Scenario("a 204 says something may have changed: a write whose notice was lost is read after a hold", [&] {
+			FakeOrchestrator fake;
+			Told told;
+			fake.hold_ms = 300;
+			auto relay = relay_over(fake, told);
+			relay->Start();
+			Check(Eventually(2000, [&]() { return told.Count(-1) >= 1; }), "listening");
+			statement();
+			auto before = store->PolicyVersion();
+			auto polls = fake.With([&]() { return fake.polls.size(); });
+			bump(); // another node's write, its notice lost: nothing is relayed
+			auto told_before = told.Count(-1);
+			Check(Eventually(2000, [&]() { return told.Count(-1) > told_before; }), "the hold's 204 tells acl -1");
+			Check(fake.With([&]() { return fake.polls.size() > polls; }), "and the listener asks again");
+			statement();
+			Check(store->PolicyVersion() == before + 1,
+			      "the write nobody relayed is read at the next statement: version " +
+			          std::to_string(store->PolicyVersion()));
 			release(fake);
 			relay->Stop();
 		});
@@ -306,6 +324,7 @@ int main() {
 			Exec(con, "SET GLOBAL acl_version_check_interval = 100");
 			FakeOrchestrator fake;
 			Told told;
+			fake.hold_ms = 60000; // a 204's -1 would read as the fallback's
 			auto relay = relay_over(fake, told);
 			relay->Start();
 			Check(Eventually(2000, [&]() { return told.Count(-1) == 1; }), "the first answer told");

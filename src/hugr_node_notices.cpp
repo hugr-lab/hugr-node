@@ -3,7 +3,8 @@
 // Three threads of the agent's, and one lock of their own that none holds across a request:
 //   - the sender reports the newest version this node's writes made; versions that come while it sends are coalesced
 //     into the next report, and a failed report is tried again with backoff, carrying the newest version;
-//   - the listener keeps a long poll open and hands each relayed version to acl; a 204 asks again at once;
+//   - the listener keeps a long poll open and hands each relayed version to acl; a 204 (a hold with no notice) tells
+//     acl "something may have changed" and asks again at once - a lost notice is read within a hold;
 //   - the fallback, while the listener has no answer, tells acl "something changed" once per
 //     acl_version_check_interval - the node reads the store as often as acl's poll would, and never serves an old
 //     grant because the orchestrator is down.
@@ -217,8 +218,13 @@ void PolicyNoticeRelay::Listen() {
 		auto path = has_after ? "/v1/policy-notices?after=" + std::to_string(after) : string("/v1/policy-notices");
 		auto answer = Call(path, nullptr, options.poll_timeout_seconds);
 		int64_t seq = 0, version = 0;
-		bool answered = answer.status == 204;
-		if (answer.status == 200 && ParsePolicyNotice(answer.body, seq, version)) {
+		bool answered = false;
+		if (answer.status == 204) {
+			// a hold that ended with no notice still says "something may have changed": a notice lost on its way (a
+			// writer that stopped before its report, a replica restarted before it wrote) is read within a hold, 25 s
+			Notice(-1);
+			answered = true;
+		} else if (answer.status == 200 && ParsePolicyNotice(answer.body, seq, version)) {
 			Notice(version);
 			after = seq;
 			has_after = true;

@@ -261,6 +261,9 @@ only that (duckdb-acl spec 213).
 - **The others' writes.** The agent keeps a long poll open: `GET <HUGR_ORCHESTRATOR>/v1/policy-notices?after=<seq>`.
   Each notice goes to acl, and the node's next statement reads the catalog - at most once per
   `acl_version_check_interval` (1 s), so the writes told within it apply together.
+- **A notice that was lost.** A poll that the orchestrator held with no notice (its 25 s) still tells acl that
+  something may have changed, so the next statement reads the catalog's version. A write whose notice never arrived
+  (its node stopped before reporting it) is read within that hold, not at the next write somewhere.
 - **When the orchestrator cannot be reached** (no answer, a refusal, a poll past its 30 s timeout), the node reads the
   catalog every `acl_version_check_interval`, as acl's poll would, until the orchestrator answers again. It never
   keeps an old grant because the orchestrator is down. The log says `policy notices: the orchestrator cannot be

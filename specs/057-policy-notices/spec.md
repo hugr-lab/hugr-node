@@ -40,7 +40,8 @@ It also re-pins duckdb-acl onto spec 213, whose policy catalog is schema 31, rea
 
 - **The listener,** a thread of the agent, keeps a long poll open: `GET /v1/policy-notices?after=<seq>`.
   - For each answer it calls `PolicyStore::PolicyNotice(version)` and remembers the orchestrator's `seq`.
-  - A 204 means no notice yet: it asks again at once.
+  - A 204 means no notice within the orchestrator's hold: it calls `PolicyNotice(-1)` and asks again at once (see
+    "A lost notice" below).
   - Its first poll sends no `after`, so it starts from the current notice. A first notice costs one read of the
     store.
 - **Notes, not reads.** `PolicyNotice` only records the version. acl reads the store when the next statement's
@@ -73,8 +74,8 @@ answer.
 
 - **What leaves the node.** A notice carries a version only, never what changed. acl reads that from the store's
   log, which only a policy writer can write.
-- **What a notice can do.** A lost, late, repeated or forged notice costs one extra read of the store at most (spec
-  213 D). Trust stays with the store, as today.
+- **What a notice can do.** A late, repeated or forged notice costs one extra read of the store at most (spec 213 D).
+  A lost one is made up within a poll's hold, 25 s (As built). Trust stays with the store, as today.
 - **Who it goes to.** The orchestrator, by the pod's bound token, over the CA bundle the heartbeat already uses.
 - **The hook** runs under acl's write lock and does nothing but note a number. It cannot hold the lock or reenter the
   policy.
@@ -123,9 +124,13 @@ Where the text above left a choice open, the code took these (`src/hugr_node_not
   is relayed, then does). The e2e verifies a token on node b before the role is written: acl reads a part of the
   policy (here the identity model) the first time a statement needs it, at the store's state then, so a node that had
   never read it would see the role untold.
-- **Left as spec 213 has it:** a write whose report never reaches the orchestrator (its node stopped first, or every
-  report was refused) is read by the other nodes at the next notice, or the next time a read of theirs finds the store
-  moved.
+- **A lost notice** (the owner, 2026-12-13: "Да давай"). A write whose report never reaches the orchestrator - its
+  node stopped first, or a replica restarted before writing it - would be read by the other nodes only at the next
+  notice. A revoked grant could then be served indefinitely. So each 204 (a 25 s hold with no notice) calls
+  `PolicyNotice(-1)`:
+  - every node reads the store's version once per hold, not every second as acl's poll did;
+  - a lost write is read within 25 s.
+  The test: a write nobody relayed is read at the statement after the hold's 204.
 
 ## Alternatives considered
 
