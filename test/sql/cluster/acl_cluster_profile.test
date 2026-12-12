@@ -305,17 +305,18 @@ SELECT scope, name, spec FROM acl_cluster_items('analytics');
 ----
 analytics	threads	{"value": "8"}
 
-# --- extensions: a trusted repository (core and community among them, spec 054), a version when named, never a path -
+# --- extensions: hugr-node spec 056 - from one of the platform's sources, which the bootstrap document lists; a node
+# that never read one (this test's) has none, whatever FROM names. The rules with sources: test_acl_cluster_install
 
 statement error
 ACL ADMIN CLUSTER INSTALL EXTENSION spatial VERSION 'v1.4.2';
 ----
-<REGEX>:.*name the repository with FROM <name> - this node trusts no user-provided repository.*
+<REGEX>:.*this node has no extension sources - the platform's bootstrap document lists them \(extensions.sources\).*
 
 statement error
-ACL ADMIN CLUSTER INSTALL EXTENSION spatial VERSION 'v1.4.2' FROM nowhere;
+ACL ADMIN CLUSTER INSTALL EXTENSION spatial VERSION 'v1.4.2' FROM core;
 ----
-<REGEX>:.*"nowhere" is not a trusted repository of this node - the profile installs from core, community or a repository created with CREATE EXTENSION REPOSITORY.*
+<REGEX>:.*this node has no extension sources.*
 
 statement error
 SELECT acl_cluster_extension('install', '', '/tmp/evil.duckdb_extension', 'v1', 'hugr', '');

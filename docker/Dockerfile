@@ -1,8 +1,9 @@
 # The platform node's image (spec 055): duckdb's own CLI, as duckdb's release publishes it, and the start script -
-# nothing else. No extension, no key, no secret: httpfs and hugr_node come from the node's boot repository at start
-# (a folder the pod is given, scripts/boot_repository.py), the profile's extensions from the repositories after it, and
-# the trust settings from the start and the bootstrap (specs 006, 053, 055). A new hugr_node or httpfs is a new boot
-# repository and a restart - never a new image.
+# nothing else. No extension, no key, no secret: httpfs, hugr_node and every other extension come from the node's
+# extension set, a read-only folder the pod mounts, through the one repository it trusts, `platform`, whose key a
+# second folder names (spec 056: hugr-platform 021's store, or scripts/extension_store.py); the trust settings come
+# from the start and the bootstrap (specs 006, 053, 056). A new hugr_node or httpfs is a new set and a restart - never a
+# new image.
 #
 #   docker build -f docker/Dockerfile --build-arg VERSION=<tag> --build-arg REVISION=<sha> docker
 #
@@ -19,7 +20,7 @@ ARG DUCKDB_CLI_SHA256_AMD64=b676268be4d39e4e41a904442c9796c9914e645cc085c7505f04
 ARG DUCKDB_CLI_SHA256_ARM64=84e37891fcc45c887e30220f51a4914995cd8174139e87f8efd311ac83c956a7
 ARG TARGETARCH
 LABEL org.opencontainers.image.title="hugr-node" \
-      org.opencontainers.image.description="The hugr platform node: duckdb's CLI, hugr_node from the node's boot repository" \
+      org.opencontainers.image.description="The hugr platform node: duckdb's CLI, hugr_node from the node's extension set" \
       org.opencontainers.image.source="https://github.com/hugr-lab/hugr-node" \
       org.opencontainers.image.licenses="BUSL-1.1" \
       org.opencontainers.image.version="${VERSION}" \
@@ -45,8 +46,8 @@ RUN apt-get update \
 
 COPY --chmod=0755 hugr-node-start /usr/local/bin/hugr-node-start
 
-# HOME holds what duckdb installs from the repositories (~/.duckdb/extensions): the pod's emptyDir. The boot repository
-# is mounted at /var/lib/hugr-node/boot (HUGR_BOOT_DIR names another).
+# HOME holds duckdb's repository record: the pod's emptyDir. The set is mounted at /var/lib/hugr-node/extensions and its
+# discovery folder at /var/lib/hugr-node/repository (HUGR_EXTENSIONS_DIR, HUGR_REPOSITORY_DIR name others).
 ENV HOME=/var/lib/hugr-node
 WORKDIR /var/lib/hugr-node
 USER 10001:10001

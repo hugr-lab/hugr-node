@@ -26,8 +26,8 @@ placed; `manage` and `passthrough` are placed like anyone.
 ## Cluster profile
 
 ```sql
-CLUSTER INSTALL EXTENSION <name> [VERSION '<v>'] [FROM <repository>] [IN GROUP <group>] [COMMENT '<text>']
-CLUSTER UPDATE  EXTENSION <name> [VERSION '<v>'] [FROM <repository>] [IN GROUP <group>] [COMMENT '<text>']
+CLUSTER INSTALL EXTENSION <name> [VERSION '<v>'] FROM <source> [IN GROUP <group>] [COMMENT '<text>']
+CLUSTER UPDATE  EXTENSION <name> [VERSION '<v>'] [FROM <source>] [IN GROUP <group>] [COMMENT '<text>']
 CLUSTER REMOVE  EXTENSION <name> [IN GROUP <group>]
 CLUSTER ATTACH '<path>' AS <alias> (TYPE <type> [, SECRET <secret>] [, <option> [<value>]] …)
         [LAZY [IDLE '<interval>']] [LINEAGE '<identity>'] [DEPENDS ON (<alias>, …)] [IN GROUP <group>]
@@ -296,18 +296,23 @@ in its heartbeat; the orchestrator rolls the nodes (hugr-node spec 010, hugr-pla
   (spec 010) `temp_directory` (the pod's spill volume), `httpfs_client_implementation` and `redact_http_logs` (the
   path the node's tokens travel).
   Only a GLOBAL setting may be profiled.
-- **Extensions come from a trusted repository.** `FROM` names duckdb's own `core` or `community` (spec 054), or a
-  repository created with duckdb's `CREATE EXTENSION REPOSITORY` - a kista channel, for a cluster without egress;
-  with exactly one of the latter, an install may leave it out. An update keeps what it does not name (spec 019):
-  without `FROM` the item's repository (still one the node trusts), without `COMMENT` its comment. A path or a URL is
-  refused. `VERSION` is the profile's to name or not, and the node installs as written: duckdb's own repositories
-  serve no versioned paths, so an item from `core` or `community` names none.
-  - duckdb installs such an extension under `repositories/<repository>/` and loads it with
-    `LOAD <name> FROM <repository>`.
-  - Integrity is the repository's signature, which duckdb verifies against the repository's
-    pinned keys at every `INSTALL` and `LOAD`, together with a version that never changes once
-    released. A profile does not pin a hash: one would change with every key rotation of the
-    repository. `SHA256` is refused (spec 103).
+- **Extensions come from the platform's store** (spec 056, hugr-platform spec 021). `FROM` names the extension's
+  source, one of the platform's - its bootstrap document's `extensions.sources` (`core`, `community`, a kista
+  channel...); an install names it, and one the platform does not list is refused before anything is asked. An update
+  keeps what it does not name (spec 019): without `FROM` the item's source (still one the platform lists), without
+  `VERSION` its version, without `COMMENT` its comment. A path or a URL is refused. A node that read no bootstrap
+  document has no sources, and installs nothing.
+  - **The orchestrator ensures it first**: the node asks it (`POST /v1/extensions`) to fetch the extension from its
+    source into the store, verify it and re-sign it, and writes the item only once it answers. Its refusal - a
+    source it does not trust, another source or version already in the set, a fetch or a signature that failed -
+    comes back in its words, and nothing is written. An update that needs a new set applies at each node's next
+    start. Without an orchestrator nothing is asked: the node's set holds the extension, or the install is refused,
+    naming it.
+  - The node then installs (a no-op on the set's file) and loads it `FROM platform`, whatever its source - the one
+    repository it trusts, with no VERSION: the set holds one build of it.
+  - Integrity is the platform's signature, which duckdb verifies against the key the node read from its discovery
+    folder at every `LOAD`. A profile does not pin a hash: one would change with every key rotation. `SHA256` is
+    refused (spec 103).
 - **Start order.** A node applies the profile in this order: settings, extensions, secrets, sources,
   the policy catalog.
   - Sources are ordered by `DEPENDS ON`, and by creation order where nothing orders them.
@@ -342,7 +347,9 @@ in its heartbeat; the orchestrator rolls the nodes (hugr-node spec 010, hugr-pla
   effective profile - per database, loaded extension and profiled setting a `state`: `same`, `differs`
   (`node_value` / `profile_value`), `node_only` (an `ACL NATIVE` ATTACH, say), `profile_only` (the node
   lacks it) or `bootstrap` (the default database, the policy's, a secrets service, statically linked
-  extensions and acl, `acl_node_group` - listed so nothing is hidden). A source is
+  extensions and acl, httpfs and `hugr_node` - the start loads them -, `acl_node_group` - listed so nothing is
+  hidden). An extension is compared by name and version: it is loaded `FROM platform` whatever its item's source, so
+  the source is not compared (spec 056). A source is
   compared by its type (the path is shown, not judged: duckdb shows a file path absolute), a setting by
   the value duckdb would show (`4GB` = `3.7 GiB`); a setting the profile does not name is not compared. A
   database that is not a file shows its type, never its path - an attach written natively may carry a
@@ -353,8 +360,13 @@ in its heartbeat; the orchestrator rolls the nodes (hugr-node spec 010, hugr-pla
   event, because a path is a physical name.
 - **Listings.** `acl_cluster_items([group])` lists the profile: scope, kind, name, spec (JSON),
   class, version, depends_on and comment. `acl_cluster_version()` answers the counter.
+- **The store** (spec 056, the `cluster` bundle), read from the orchestrator through the node API:
+  `platform.extension_sources` - each source's name, URL, key mode, auth (public, or its tresor secret's name and
+  state) and last fetch; `platform.extension_store` - this node's set and its entries, with their provenance. Without
+  an orchestrator the sources are empty and the store lists the set's own files. No SQL changes a source: a source
+  decides what the orchestrator signs for the whole fleet, so it changes in the console, the resource or the chart.
 - **Functions.** The admin functions behind the statements are:
-  - `acl_cluster_extension(verb, group, name, version, repository, comment)`;
+  - `acl_cluster_extension(verb, group, name, version, repository, comment)` (`repository`: the item's source);
   - `acl_cluster_attach(group, alias, path, type, secret, options_json, depends_on_csv, comment)`;
   - `acl_cluster_detach(group, alias, cascade, force)`;
   - `acl_cluster_setting(verb, group, name, value)`.

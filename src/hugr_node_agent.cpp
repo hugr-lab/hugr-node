@@ -20,6 +20,7 @@
 #include "acl_result_rows.hpp"
 #include "acl_session_state.hpp"
 #include "hugr_node_extension.hpp"
+#include "hugr_node_extensions.hpp"
 #include "hugr_node_tick.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -98,6 +99,23 @@ int64_t ParseSeconds(const string &value, const char *name) {
 	}
 	return parsed;
 }
+
+//! spec 056: how long an ensure may wait for the orchestrator to fetch, verify and re-sign - 300 s by default
+int64_t ParseEnsureTimeout(const string &value) {
+	if (value.empty()) {
+		return 300;
+	}
+	char *end = nullptr;
+	auto parsed = std::strtoll(value.c_str(), &end, 10);
+	if (!end || *end != '\0' || parsed < 1 || parsed > 86400) {
+		throw InvalidInputException("hugr_node: HUGR_ENSURE_TIMEOUT is a number of seconds, 1..86400");
+	}
+	return parsed;
+}
+
+//! spec 056: spec 055's start - a node given any of them refuses to start, naming it
+const char *const STALE_START_VARIABLES[] = {"HUGR_BOOT_DIR", "HUGR_REPOSITORIES", "HUGR_NODE_REPOSITORY",
+                                             "HUGR_NODE_VERSION", "HUGR_HTTPFS_VERSION"};
 
 bool AllDigits(const string &value) {
 	return !value.empty() && value.size() < 20 &&
@@ -179,6 +197,17 @@ void RequireLoopbackTresor(const string &tresor) {
 		throw InvalidInputException("hugr_node: HUGR_TRESOR_INSECURE_HTTP is for a tresor-server on loopback only - "
 		                            "a host:port of 127.0.0.1, localhost or [::1]");
 	}
+}
+
+//! spec 054: duckdb's own repository for a catalog's scanner the document does not list - mssql is a community
+//! extension, the other scanners are core's. Spec 056: the source the store takes it from
+string DefaultRepository(const string &extension) {
+	return StringUtil::CIEquals(extension, "mssql") ? "community" : "core";
+}
+
+//! spec 056: the source of a catalog extension of the document's list - the one it names, else duckdb's own
+string CatalogExtensionSource(const BootstrapDocument::CatalogExtension &extension) {
+	return extension.repository.empty() ? DefaultRepository(extension.name) : extension.repository;
 }
 
 //! JSON helpers over duckdb's bundled yyjson
@@ -344,6 +373,14 @@ AgentEnvironment AgentEnvironment::FromProcess() {
 	env.pod.cpu = ParseCores(EnvOr("HUGR_POD_CPU"), "HUGR_POD_CPU");
 	env.pod.temp_size = ParseBytes(EnvOr("HUGR_TEMP_SIZE"), "HUGR_TEMP_SIZE");
 	env.pod.temp_directory = EnvOr("HUGR_TEMP_DIRECTORY");
+	env.extensions_dir = TrimSlash(EnvOr("HUGR_EXTENSIONS_DIR", env.extensions_dir));
+	env.repository_dir = TrimSlash(EnvOr("HUGR_REPOSITORY_DIR", env.repository_dir));
+	env.ensure_timeout = ParseEnsureTimeout(EnvOr("HUGR_ENSURE_TIMEOUT"));
+	for (auto name : STALE_START_VARIABLES) {
+		if (std::getenv(name)) {
+			env.stale_start.push_back(name);
+		}
+	}
 	return env;
 }
 
@@ -374,6 +411,20 @@ AgentEnvironment AgentEnvironment::FromJson(const string &json) {
 	env.pod.cpu = ParseCores(StrField(root, "HUGR_POD_CPU"), "HUGR_POD_CPU");
 	env.pod.temp_size = ParseBytes(StrField(root, "HUGR_TEMP_SIZE"), "HUGR_TEMP_SIZE");
 	env.pod.temp_directory = StrField(root, "HUGR_TEMP_DIRECTORY");
+	auto extensions_dir = TrimSlash(StrField(root, "HUGR_EXTENSIONS_DIR"));
+	auto repository_dir = TrimSlash(StrField(root, "HUGR_REPOSITORY_DIR"));
+	if (!extensions_dir.empty()) {
+		env.extensions_dir = extensions_dir;
+	}
+	if (!repository_dir.empty()) {
+		env.repository_dir = repository_dir;
+	}
+	env.ensure_timeout = ParseEnsureTimeout(StrField(root, "HUGR_ENSURE_TIMEOUT"));
+	for (auto name : STALE_START_VARIABLES) {
+		if (duckdb_yyjson::yyjson_obj_get(root, name)) {
+			env.stale_start.push_back(name);
+		}
+	}
 	return env;
 }
 
@@ -383,6 +434,24 @@ void AgentEnvironment::Validate() const {
 			throw InvalidInputException("hugr_node: %s is not set", name);
 		}
 	};
+	if (!stale_start.empty()) {
+		throw InvalidInputException("hugr_node: %s belongs to spec 055's start, which spec 056 replaced - the pod "
+		                            "mounts the extension set (HUGR_EXTENSIONS_DIR) and the discovery folder "
+		                            "(HUGR_REPOSITORY_DIR); remove it from the environment",
+		                            stale_start[0]);
+	}
+	for (auto folder : {std::make_pair(&extensions_dir, "HUGR_EXTENSIONS_DIR"),
+	                    std::make_pair(&repository_dir, "HUGR_REPOSITORY_DIR")}) {
+		if (!StringUtil::StartsWith(*folder.first, "/")) {
+			throw InvalidInputException("hugr_node: %s is an absolute path", folder.second);
+		}
+	}
+	if (extensions_dir == repository_dir || StringUtil::StartsWith(repository_dir, extensions_dir + "/") ||
+	    StringUtil::StartsWith(extensions_dir, repository_dir + "/")) {
+		// the key that checks the set must not come from where the set is written (spec 056)
+		throw InvalidInputException("hugr_node: HUGR_EXTENSIONS_DIR and HUGR_REPOSITORY_DIR are two folders, "
+		                            "neither inside the other - the key that checks the set is kept apart from it");
+	}
 	if (pod.temp_directory.empty() != (pod.temp_size == 0)) {
 		throw InvalidInputException("hugr_node: HUGR_TEMP_DIRECTORY and HUGR_TEMP_SIZE go together - the spill "
 		                            "volume's mount and its size");
@@ -509,22 +578,43 @@ BootstrapDocument BootstrapDocument::Parse(const string &json) {
 			out.has_first_policy = true;
 		}
 	}
+	// spec 056: the node trusts the platform's repository alone - a document naming another one is refused, so a
+	// node never creates a repository from what it is served
 	auto repository = yyjson_obj_get(root, "repository");
-	if (!repository || !yyjson_is_obj(repository)) {
-		throw InvalidInputException("hugr_node: the bootstrap document has no repository");
+	if (repository && !yyjson_is_null(repository)) {
+		throw InvalidInputException("hugr_node: the bootstrap document names a repository - a node trusts the "
+		                            "platform's repository alone, created from its mounted discovery folder (spec "
+		                            "056); the document lists the platform's extension sources under `extensions`");
 	}
-	auto name = StrField(repository, "name");
-	if (!name.empty()) {
-		out.repository_name = name;
+	auto extensions_section = yyjson_obj_get(root, "extensions");
+	if (!extensions_section || !yyjson_is_obj(extensions_section)) {
+		throw InvalidInputException("hugr_node: the bootstrap document has no extensions - {\"repository\": "
+		                            "\"platform\", \"sources\": [...]} (spec 056)");
 	}
-	out.repository_prefix = TrimSlash(StrField(repository, "prefix"));
-	if (out.repository_prefix.empty()) {
-		throw InvalidInputException("hugr_node: the bootstrap document's repository has no prefix");
+	if (StrField(extensions_section, "repository") != PLATFORM_REPOSITORY) {
+		throw InvalidInputException("hugr_node: the bootstrap document's extensions name the repository \"%s\" - a "
+		                            "node installs and loads from \"platform\" alone (spec 056)",
+		                            StrField(extensions_section, "repository"));
 	}
-	if (!StringUtil::StartsWith(out.repository_prefix, "https://") ||
-	    StringUtil::Contains(out.repository_prefix, "@")) {
-		throw InvalidInputException("hugr_node: the repository's prefix is an https URL without userinfo - its "
-		                            "signing keys are read from it");
+	auto sources = yyjson_obj_get(extensions_section, "sources");
+	if (!sources || !yyjson_is_arr(sources)) {
+		throw InvalidInputException("hugr_node: the bootstrap document's extensions list no sources");
+	}
+	{
+		size_t idx, max;
+		yyjson_val *source;
+		yyjson_arr_foreach(sources, idx, max, source) {
+			if (!yyjson_is_str(source) || !*yyjson_get_str(source)) {
+				throw InvalidInputException("hugr_node: the bootstrap document's extension sources are names");
+			}
+			string source_name = yyjson_get_str(source);
+			RequirePlainName(source_name, "extension source");
+			if (IsPlatformSource(out.extension_sources, source_name)) {
+				throw InvalidInputException("hugr_node: the bootstrap document lists the extension source \"%s\" twice",
+				                            source_name);
+			}
+			out.extension_sources.push_back(source_name);
+		}
 	}
 	auto catalog = yyjson_obj_get(root, "catalog");
 	if (!catalog || !yyjson_is_obj(catalog)) {
@@ -587,6 +677,24 @@ BootstrapDocument BootstrapDocument::Parse(const string &json) {
 	}
 	RequirePlainName(out.catalog_type, "catalog type");
 	RequirePlainName(out.catalog_extension, "catalog extension");
+	// spec 056: a catalog extension comes from one of the platform's sources - the one it names, or duckdb's own
+	// for its scanner (spec 054); an unknown one is refused before anything is asked
+	for (auto &extension : out.catalog_extensions) {
+		auto source = CatalogExtensionSource(extension);
+		if (!IsPlatformSource(out.extension_sources, source)) {
+			throw InvalidInputException(
+			    "hugr_node: the bootstrap document's catalog extension \"%s\" comes from \"%s\", "
+			    "which is not one of the platform's extension sources (%s)",
+			    extension.name, source, SourcesText(out.extension_sources));
+		}
+	}
+	if (!out.catalog_extension.empty() &&
+	    !IsPlatformSource(out.extension_sources, DefaultRepository(out.catalog_extension))) {
+		throw InvalidInputException("hugr_node: the catalog's extension \"%s\" comes from \"%s\", which is not one of "
+		                            "the platform's extension sources (%s)",
+		                            out.catalog_extension, DefaultRepository(out.catalog_extension),
+		                            SourcesText(out.extension_sources));
+	}
 	return out;
 }
 
@@ -615,6 +723,13 @@ vector<PlanStep> HardeningSteps(const AgentEnvironment &env) {
 	// service's too (a native user, a principal's CREATE SECRET, tresor's CREATE / DROP IN and REFRESH auto write
 	// there); what must hold none is the node's disk, so local_file gets a directory that cannot exist
 	add("SET GLOBAL secret_directory = " + Quoted(NO_LOCAL_SECRETS));
+	// spec 056: the set is the node's one extension directory (read-only; HARDENING_SETTINGS and step 7's lock keep
+	// it), and the platform's repository is the one it trusts, its key read from the local discovery folder - the start
+	// script set both before httpfs loaded; set again here, so a node started without it (a build that links httpfs
+	// and hugr_node) runs the same. OR REPLACE: every start reads the key again
+	add("SET GLOBAL extension_directories = [" + Quoted(env.extensions_dir) + "]");
+	add("CREATE OR REPLACE EXTENSION REPOSITORY " + string(PLATFORM_REPOSITORY) + " WITH PREFIX " +
+	    Quoted(env.repository_dir));
 	// every request of tresor's - discovery, the IdP, the service - through duckdb's HTTP client, which verifies
 	// against ca_cert_file; tresor's builtin client trusts only the system roots (reported to tresor 2026-10-15)
 	add("SET GLOBAL tresor_http_client = 'duckdb'");
@@ -674,41 +789,55 @@ string DocumentFetchNote(const AgentEnvironment &env) {
 //! spec 010: what to set where an extension a secret type needs is the catalog's
 const char *CATALOG_TYPE_NOTE = "<the secret's type>";
 
-//! spec 054: duckdb's own repository for a catalog's scanner the document does not list - mssql is a community
-//! extension, the other scanners are core's
-string DefaultRepository(const string &extension) {
-	return StringUtil::CIEquals(extension, "mssql") ? "community" : "core";
-}
-
-vector<PlanStep> RepositorySteps(const BootstrapDocument &doc) {
-	// OR REPLACE: a restarted container keeps its emptyDir, and every start reads the keys again (rotation is the
-	// discovery document's, design/017 item 15)
-	return {{"4 repository", "CREATE OR REPLACE EXTENSION REPOSITORY " + Ident(doc.repository_name) + " WITH PREFIX " +
-	                             Quoted(doc.repository_prefix)}};
-}
-
-//! spec 055: the catalog's extensions - the document's list in its order, else (spec 054) the type's scanner from
-//! duckdb's own repository; for a version 2 document without a list, the scanner is known only once the secret's
-//! type is read (ResolveCatalogType)
-vector<PlanStep> CatalogExtensionSteps(const BootstrapDocument &doc) {
-	vector<PlanStep> steps;
-	auto add = [&](const string &name, const string &repository, const string &version) {
-		steps.push_back({"5 policy catalog", "INSTALL " + Ident(name) + " FROM " + Ident(repository) +
-		                                         (version.empty() ? string() : " VERSION " + Quoted(version))});
-		steps.push_back({"5 policy catalog", "LOAD " + Ident(name) + " FROM " + Ident(repository)});
-	};
+//! spec 056: the catalog's extensions, each with its source - the document's list in its order, else (spec 054) the
+//! type's scanner; for a version 2 document without a list, the scanner is known only once the secret's type is read
+//! (ResolveCatalogType)
+vector<BootstrapDocument::CatalogExtension> CatalogExtensionsOf(const BootstrapDocument &doc) {
+	vector<BootstrapDocument::CatalogExtension> out;
 	if (!doc.catalog_extensions.empty()) {
 		for (auto &extension : doc.catalog_extensions) {
-			add(extension.name, extension.repository.empty() ? DefaultRepository(extension.name) : extension.repository,
-			    extension.version);
+			out.push_back({extension.name, CatalogExtensionSource(extension), extension.version});
 		}
 	} else if (!doc.catalog_extension.empty()) {
-		add(doc.catalog_extension, DefaultRepository(doc.catalog_extension), string());
-	} else if (doc.catalog_type.empty()) {
+		out.push_back({doc.catalog_extension, DefaultRepository(doc.catalog_extension), string()});
+	}
+	return out;
+}
+
+//! spec 056: what POST /v1/extensions asks for an extension, as the plan shows it (the node's duckdb version and
+//! platform go with it)
+string EnsureNote(const AgentEnvironment &env, const EnsureRequest &request) {
+	return "-- POST " + env.orchestrator + "/v1/extensions: ensure " + request.name + " from " + request.source +
+	       (request.version.empty() ? string() : " version " + request.version) +
+	       " in the store, for this node's duckdb and platform";
+}
+
+//! spec 056: an extension from the store - ensured first when an orchestrator is there, then installed (a no-op on the
+//! set's file) and loaded FROM platform, whatever source it names: the set holds one build of it, so no VERSION
+vector<PlanStep> StoreExtensionSteps(const AgentEnvironment &env, const string &step,
+                                     const BootstrapDocument::CatalogExtension &extension) {
+	vector<PlanStep> steps;
+	if (env.Orchestrated()) {
+		steps.push_back({step, EnsureNote(env, {extension.name, extension.repository, extension.version, false})});
+	}
+	steps.push_back({step, "INSTALL " + Ident(extension.name) + " FROM " + PLATFORM_REPOSITORY});
+	steps.push_back({step, "LOAD " + Ident(extension.name) + " FROM " + PLATFORM_REPOSITORY});
+	return steps;
+}
+
+vector<PlanStep> CatalogExtensionSteps(const AgentEnvironment &env, const BootstrapDocument &doc) {
+	vector<PlanStep> steps;
+	for (auto &extension : CatalogExtensionsOf(doc)) {
+		for (auto &step : StoreExtensionSteps(env, "5 policy catalog", extension)) {
+			steps.push_back(step);
+		}
+	}
+	if (steps.empty() && doc.catalog_type.empty()) {
 		// spec 010 (version 2): the reserved secret's own type is the catalog's - read from tresor's descriptor at the
-		// run, and its extension installed from duckdb's own repository
+		// run, and its scanner taken from the store (spec 056: its source core, community for mssql)
 		steps.push_back({"5 policy catalog", "-- the catalog's type: the type of secret " + Quoted(doc.catalog_secret) +
-		                                         " in duckdb_secrets(), its extension from duckdb's repository"});
+		                                         " in duckdb_secrets(), its scanner from the store (source core; "
+		                                         "community for mssql)"});
 	}
 	return steps;
 }
@@ -903,7 +1032,7 @@ vector<PlanStep> BootstrapPlan(const AgentEnvironment &env_p, const BootstrapDoc
 		}
 		plan.push_back({"3 bootstrap document", DocumentFetchSql(env)});
 	}
-	for (auto steps : {RepositorySteps(document), CatalogExtensionSteps(document), CatalogAttachSteps(document)}) {
+	for (auto steps : {CatalogExtensionSteps(env, document), CatalogAttachSteps(document)}) {
 		for (auto &step : steps) {
 			plan.push_back(step);
 		}
@@ -1323,18 +1452,13 @@ string ReadTokenFile(const string &path) {
 	return token;
 }
 
-//! an orchestrator's answer: its status (0 = none) and its body
-struct OrchestratorAnswer {
-	int status = 0;
-	string body;
-};
-
 //! one request to the orchestrator through duckdb's HTTP client (so ca_cert_file applies), with the pod's token as the
 //! bearer, never redirected; the server is verified by the hardening (enable_server_cert_verification, and neither
 //! the client nor its verification is a profile item). `quick` (the heartbeat): one attempt, 5 s - a stalled
-//! orchestrator never holds the tick, nor the SIGTERM behind it
+//! orchestrator never holds the tick, nor the SIGTERM behind it. `timeout_seconds` (spec 056's ensure): one attempt
+//! that may take that long
 OrchestratorAnswer OrchestratorRequest(DatabaseInstance &db, const AgentEnvironment &env, const string &path,
-                                       const string *body, bool quick) {
+                                       const string *body, bool quick, int64_t timeout_seconds = 0) {
 	auto url = env.orchestrator + path;
 	auto &http = HTTPUtil::Get(db);
 	auto params = http.InitializeParameters(db, url);
@@ -1344,14 +1468,21 @@ OrchestratorAnswer OrchestratorRequest(DatabaseInstance &db, const AgentEnvironm
 		params->timeout = 5;
 		params->timeout_usec = 0;
 		params->retries = 0;
+	} else if (timeout_seconds > 0) {
+		params->timeout = static_cast<uint64_t>(timeout_seconds);
+		params->timeout_usec = 0;
+		params->retries = 0;
 	}
 	HTTPHeaders headers;
 	headers.Insert("Authorization", "Bearer " + ReadTokenFile(env.orchestrator_token_file));
 	unique_ptr<HTTPResponse> response;
 	OrchestratorAnswer answer;
+	// try_request: an answer that is not a 2xx comes back with its status and body (spec 056: a refusal is the
+	// orchestrator's sentence), never as an exception that carries the URL
 	if (body) {
 		headers.Insert("Content-Type", "application/json");
 		PostRequestInfo request(url, headers, *params, const_data_ptr_cast(body->data()), body->size());
+		request.try_request = true;
 		response = http.Request(request);
 		answer.body = request.buffer_out;
 	} else {
@@ -1361,6 +1492,7 @@ OrchestratorAnswer OrchestratorRequest(DatabaseInstance &db, const AgentEnvironm
 			    answer.body.append(const_char_ptr_cast(data), length);
 			    return true;
 		    });
+		request.try_request = true;
 		response = http.Request(request);
 	}
 	if (!response) {
@@ -1383,6 +1515,38 @@ string OrchestratorCall(DatabaseInstance &db, const AgentEnvironment &env, const
 		throw IOException("hugr_node: the orchestrator answered %s with %d", path, answer.status);
 	}
 	return answer.body;
+}
+
+//! spec 056: one ensure of the bootstrap's, its failure naming the step
+void EnsureStep(const PlatformExtensionState &platform, const string &step, const EnsureRequest &request) {
+	try {
+		EnsureExtension(platform, request);
+	} catch (std::exception &ex) {
+		throw InvalidInputException("hugr_node: bootstrap step \"%s\" failed: %s", step, ErrorData(ex).RawMessage());
+	}
+	Log("step " + step + ": ensured from " + request.source);
+}
+
+//! spec 056: what a profile's extension item asks - its source and version as the item has them
+EnsureRequest ProfileEnsureRequest(const acl::PolicyStore::ClusterItem &item) {
+	JsonDoc doc(item.spec, "a profile item's spec");
+	return {item.name, StrField(doc.Root(), "repository"), StrField(doc.Root(), "version"), false};
+}
+
+//! spec 056: step 5's extensions from the store - each ensured (with an orchestrator), installed and loaded FROM
+//! platform
+void InstallCatalogExtensions(DatabaseInstance &db, const AgentEnvironment &env, const PlatformExtensionState &platform,
+                              const BootstrapDocument &document) {
+	for (auto &extension : CatalogExtensionsOf(document)) {
+		if (platform.orchestrator) {
+			EnsureStep(platform, "5 policy catalog", {extension.name, extension.repository, extension.version, false});
+		}
+		for (auto &step : StoreExtensionSteps(env, "5 policy catalog", extension)) {
+			if (!StringUtil::StartsWith(step.sql, "--")) {
+				RunStep(db, step.step, step.sql);
+			}
+		}
+	}
 }
 
 //! spec 010 (version 2): the catalog's type is its reserved secret's - tresor lists a descriptor with its type before
@@ -1861,6 +2025,16 @@ string RunPragma(ClientContext &context, const FunctionParameters &parameters) {
 	auto &db = *context.db;
 	auto env = AgentEnvironment::FromProcess();
 	env.Validate();
+	// spec 056: both mounts, before anything is read - a missing one fails the start, named
+	auto &fs = db.GetFileSystem();
+	if (!fs.DirectoryExists(env.extensions_dir)) {
+		throw InvalidInputException("hugr_node: no extension set at HUGR_EXTENSIONS_DIR - the pod mounts the platform "
+		                            "store's set there (or scripts/extension_store.py assembles one)");
+	}
+	if (!fs.FileExists(env.repository_dir + "/.well-known/duckdb-extension-repo.json")) {
+		throw InvalidInputException("hugr_node: no discovery folder at HUGR_REPOSITORY_DIR - its "
+		                            ".well-known/duckdb-extension-repo.json names the key the set is signed with");
+	}
 	// spec 010: a pod has no more cores than its machine - more is a Downward API divisor other than 1 (millicores)
 	auto cores = std::thread::hardware_concurrency();
 	if (env.pod.cpu > 0 && cores > 0 && env.pod.cpu > cores) {
@@ -1917,26 +2091,37 @@ string RunPragma(ClientContext &context, const FunctionParameters &parameters) {
 		document = BootstrapDocument::Parse(fetched_rows.GetValue(0, 0).ToString());
 		RecordBootDocument(db, fetched_rows.GetValue(0, 0).ToString());
 	}
-	for (auto &step : RepositorySteps(document)) {
-		RunStep(db, step.step, step.sql);
+	// spec 056: what the node knows of the platform's extensions - the cluster rules and the views read it
+	PlatformExtensionState platform;
+	platform.booted = true;
+	platform.sources = document.extension_sources;
+	platform.extensions_dir = env.extensions_dir;
+	platform.ensure_timeout = env.ensure_timeout;
+	if (env.Orchestrated()) {
+		auto instance = &db; // the state lives in this instance's object cache: it never outlives the instance
+		auto orchestrator_env = env;
+		platform.orchestrator = [instance, orchestrator_env](const string &path, const string *body,
+		                                                     int64_t timeout_seconds) {
+			return OrchestratorRequest(*instance, orchestrator_env, path, body, false, timeout_seconds);
+		};
 	}
+	SetPlatformExtensions(db, platform);
 	if (document.catalog_type.empty()) {
 		// version 2: the document's list first (what the secret's type needs may be in it), then the type
-		if (!document.catalog_extensions.empty()) {
-			for (auto &step : CatalogExtensionSteps(document)) {
-				RunStep(db, step.step, step.sql);
-			}
-		}
+		InstallCatalogExtensions(db, env, platform, document);
 		ResolveCatalogType(db, document);
-		if (document.catalog_extensions.empty()) {
-			for (auto &step : CatalogExtensionSteps(document)) {
-				RunStep(db, step.step, step.sql);
+		if (document.catalog_extensions.empty() && !document.catalog_extension.empty()) {
+			if (!IsPlatformSource(platform.sources, DefaultRepository(document.catalog_extension))) {
+				throw InvalidInputException("hugr_node: bootstrap step \"5 policy catalog\" failed: the catalog's "
+				                            "extension \"%s\" comes from \"%s\", which is not one of the platform's "
+				                            "extension sources (%s)",
+				                            document.catalog_extension, DefaultRepository(document.catalog_extension),
+				                            SourcesText(platform.sources));
 			}
+			InstallCatalogExtensions(db, env, platform, document);
 		}
 	} else {
-		for (auto &step : CatalogExtensionSteps(document)) {
-			RunStep(db, step.step, step.sql);
-		}
+		InstallCatalogExtensions(db, env, platform, document);
 	}
 	for (auto &step : CatalogAttachSteps(document)) {
 		RunStep(db, step.step, step.sql);
@@ -2023,6 +2208,10 @@ string RunPragma(ClientContext &context, const FunctionParameters &parameters) {
 					    return;
 				    }
 			    }
+		    }
+		    if (item.kind == "extension" && platform.orchestrator) {
+			    // spec 056: the orchestrator ensures it in the store first; the node installs FROM platform
+			    EnsureStep(platform, "6 profile: extension " + item.name, ProfileEnsureRequest(item));
 		    }
 		    bool cut = false;
 		    for (auto &sql : ProfileItemStatements(item, env.pod, cut)) {

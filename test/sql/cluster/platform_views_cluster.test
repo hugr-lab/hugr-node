@@ -68,3 +68,43 @@ ACL ROLE "pol" SELECT * FROM platform.cluster_effective;
 ----
 <REGEX>:.*no access to object "platform.cluster_effective".*
 
+
+# --- hugr-node spec 056: the platform's extension store, read from the orchestrator - the cluster bundle's views ------
+
+statement ok
+ACL ADMIN CREATE ROLE clu;
+
+statement ok
+ACL ADMIN GRANT ADMIN cluster TO ROLE clu;
+
+query I
+ACL ROLE "root" SELECT count(*) FROM information_schema.columns WHERE table_catalog = 'platform' AND table_schema = 'main' AND table_name IN ('extension_sources', 'extension_store');
+----
+18
+
+foreach view extension_sources extension_store
+
+query I
+ACL ROLE "root" SELECT (SELECT list(column_name || ' ' || data_type ORDER BY ordinal_position) FROM information_schema.columns WHERE table_catalog = 'platform' AND table_schema = 'main' AND table_name = '{view}') = (SELECT list(column_name || ' ' || column_type) FROM (DESCRIBE platform.{view}));
+----
+true
+
+statement error
+ACL ROLE "pol" SELECT * FROM platform.{view};
+----
+<REGEX>:.*no access to object "platform.extension_s.*
+
+endloop
+
+# without an orchestrator nothing is asked: no sources, and the store is the set's own files - none here, where no
+# bootstrap named a set
+query II
+ACL ROLE "clu" SELECT (SELECT count(*) FROM platform.extension_sources), (SELECT count(*) FROM platform.extension_store);
+----
+0	0
+
+# and a principal never calls what the views read
+statement error
+ACL ROLE "clu" SELECT * FROM acl_platform_extension_store();
+----
+<REGEX>:.*acl_platform_extension_store.*

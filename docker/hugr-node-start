@@ -1,77 +1,71 @@
 #!/bin/sh
-# Spec 055: a node's start on duckdb's own CLI. Before anything is read from a network the node hardens itself and
-# loads httpfs from its boot repository - a local folder in duckdb's repository layout whose discovery document lists
-# the key that signs what it holds (scripts/boot_repository.py) - then creates the repositories its pod names, installs
-# hugr_node from one of them and runs the bootstrap (tresor, the document, the catalog, the profile, the doors).
+# Spec 056: a node's start on duckdb's own CLI. The node installs nothing by itself: its one extension directory is a
+# mounted set (read-only), and it trusts one repository, `platform`, created from a local discovery folder whose
+# document names the key the set is signed with - every extension re-signed, httpfs included, so the key must be known
+# before httpfs loads, and a local file is the only way (duckdb reads an http or https prefix only through httpfs).
+# The node hardens itself, loads httpfs and hugr_node FROM platform (an INSTALL is a no-op on the set's file) and runs
+# the bootstrap. On the platform both folders are hugr-platform spec 021's mounts; without it,
+# scripts/extension_store.py assembles them.
 #
-#   HUGR_BOOT_DIR         the boot repository (default /var/lib/hugr-node/boot): httpfs, and hugr_node when no other
-#                         repository serves it
-#   HUGR_HTTPFS_VERSION   httpfs's version there (default: the latest the folder holds)
-#   HUGR_REPOSITORIES     more repositories, `name=https://prefix` separated by commas - their keys by discovery
-#   HUGR_NODE_REPOSITORY  where hugr_node comes from (default boot)
-#   HUGR_NODE_VERSION     its version (default: the latest there)
+#   HUGR_EXTENSIONS_DIR   the set (default /var/lib/hugr-node/extensions): duckdb's extension-directory layout
+#   HUGR_REPOSITORY_DIR   the discovery folder (default /var/lib/hugr-node/repository): its
+#                         .well-known/duckdb-extension-repo.json - read once, here, at the start
 #   HUGR_CA_FILE          the platform's CA bundle (as the bootstrap reads it)
-# A new version of httpfs or hugr_node is a new start: duckdb cannot reload an extension it loaded.
+# A new httpfs, hugr_node or key is a new start: duckdb cannot reload an extension it loaded.
 set -eu
 
-boot="${HUGR_BOOT_DIR:-/var/lib/hugr-node/boot}"
-if [ ! -f "$boot/.well-known/duckdb-extension-repo.json" ]; then
-	echo "hugr-node: no boot repository at $boot (HUGR_BOOT_DIR): its .well-known/duckdb-extension-repo.json is missing" >&2
+# spec 055's start is gone: a node given its variables refuses, so a stale pod template is not half-read
+for stale in HUGR_BOOT_DIR HUGR_REPOSITORIES HUGR_NODE_REPOSITORY HUGR_NODE_VERSION HUGR_HTTPFS_VERSION; do
+	if eval "[ -n \"\${$stale+set}\" ]"; then
+		echo "hugr-node: $stale belongs to spec 055's start, which spec 056 replaced - the pod mounts the extension set" \
+			"(HUGR_EXTENSIONS_DIR) and the discovery folder (HUGR_REPOSITORY_DIR); remove it" >&2
+		exit 1
+	fi
+done
+
+extensions="${HUGR_EXTENSIONS_DIR:-/var/lib/hugr-node/extensions}"
+repository="${HUGR_REPOSITORY_DIR:-/var/lib/hugr-node/repository}"
+if [ ! -d "$extensions" ]; then
+	echo "hugr-node: no extension set at $extensions (HUGR_EXTENSIONS_DIR)" >&2
 	exit 1
 fi
-quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/''/g")"; }
-plain() {
-	case "$1" in
-	'' | *[!A-Za-z0-9_]*)
-		echo "hugr-node: \"$1\" is not a repository name (letters, digits, _)" >&2
+if [ ! -f "$repository/.well-known/duckdb-extension-repo.json" ]; then
+	echo "hugr-node: no discovery folder at $repository (HUGR_REPOSITORY_DIR): its" \
+		".well-known/duckdb-extension-repo.json is missing" >&2
+	exit 1
+fi
+# the set's files for this CLI: <set>/<duckdb version>/<platform>/repositories/platform/<name>.duckdb_extension
+target="$(duckdb -no-agent -noheader -list -c \
+	"SELECT (SELECT library_version FROM pragma_version()) || '/' || (SELECT platform FROM pragma_platform())")"
+for name in httpfs hugr_node; do
+	if [ ! -f "$extensions/$target/repositories/platform/$name.duckdb_extension" ]; then
+		echo "hugr-node: the set holds no $name for $target -" \
+			"$extensions/$target/repositories/platform/$name.duckdb_extension is missing" >&2
 		exit 1
-		;;
-	esac
-}
-version() { if [ -n "$1" ]; then printf ' VERSION %s' "$(quote "$1")"; fi; }
+	fi
+done
+quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/''/g")"; }
 
 sql="${HOME:-/tmp}/hugr-node-start.sql"
 {
-	# the hardening that must come before anything uses the secret manager or reads a repository (spec 053/055)
+	# the hardening that must come before anything uses the secret manager or installs (specs 053, 056): the set is the
+	# one extension directory, before anything installs - duckdb's ~/.duckdb/extensions is never used
 	echo "SET GLOBAL secret_directory = '/dev/null/hugr-node-keeps-no-secrets';"
+	echo "SET GLOBAL extension_directories = [$(quote "$extensions")];"
 	echo "SET GLOBAL allow_extension_repositories = 'allowed';"
 	echo "SET GLOBAL autoinstall_known_extensions = false;"
 	echo "SET GLOBAL autoload_known_extensions = false;"
 	# OR REPLACE: duckdb keeps a repository in HOME, and a restarted container keeps its emptyDir; every start reads the
-	# keys again
-	echo "CREATE OR REPLACE EXTENSION REPOSITORY boot WITH PREFIX $(quote "$boot");"
-	echo "INSTALL httpfs FROM boot$(version "${HUGR_HTTPFS_VERSION:-}");"
-	echo "LOAD httpfs FROM boot;"
+	# key again
+	echo "CREATE OR REPLACE EXTENSION REPOSITORY platform WITH PREFIX $(quote "$repository");"
+	echo "INSTALL httpfs FROM platform;"
+	echo "LOAD httpfs FROM platform;"
 	echo "SET GLOBAL enable_server_cert_verification = true;"
 	if [ -n "${HUGR_CA_FILE:-}" ]; then
 		echo "SET GLOBAL ca_cert_file = $(quote "$HUGR_CA_FILE");"
 	fi
-	if [ -n "${HUGR_REPOSITORIES:-}" ]; then
-		old_ifs="$IFS"
-		IFS=','
-		for entry in $HUGR_REPOSITORIES; do
-			name="${entry%%=*}"
-			prefix="${entry#*=}"
-			plain "$name"
-			case "$prefix" in
-			https://*@*)
-				echo "hugr-node: the repository $name's prefix carries userinfo - its keys are read from it" >&2
-				exit 1
-				;;
-			https://?*) ;;
-			*)
-				echo "hugr-node: HUGR_REPOSITORIES lists name=https://prefix, not \"$entry\"" >&2
-				exit 1
-				;;
-			esac
-			echo "CREATE OR REPLACE EXTENSION REPOSITORY $name WITH PREFIX $(quote "$prefix");"
-		done
-		IFS="$old_ifs"
-	fi
-	node_repository="${HUGR_NODE_REPOSITORY:-boot}"
-	plain "$node_repository"
-	echo "INSTALL hugr_node FROM $node_repository$(version "${HUGR_NODE_VERSION:-}");"
-	echo "LOAD hugr_node FROM $node_repository;"
+	echo "INSTALL hugr_node FROM platform;"
+	echo "LOAD hugr_node FROM platform;"
 	echo "PRAGMA hugr_node_run;"
 } >"$sql"
 

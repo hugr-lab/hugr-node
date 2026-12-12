@@ -8,12 +8,16 @@ The hugr platform's part of a node, on top of [duckdb-acl](https://github.com/hu
 - **drift** - what a node carries against its profile;
 - the **`cluster`** admin bundle; a hugr_node node is a cluster node by construction (a cluster may be one node) and
   keeps secrets only in its secrets service - tresor, built in;
-- **the node process** - duckdb's own CLI loads httpfs and `hugr_node` from the node's boot repository (spec 055), and
-  `PRAGMA hugr_node_run` bootstraps the node from its pod's environment and the control plane, applies the profile,
-  serves and stops on SIGTERM; no key or secret in the image, env or profile (spec 006, [docs/node.md](docs/node.md));
+- **the node process** - duckdb's own CLI loads httpfs and `hugr_node` from the node's extension set, a read-only
+  mount, through the one repository it trusts, `platform` (specs 055, 056), and `PRAGMA hugr_node_run` bootstraps the
+  node from its pod's environment and the control plane, applies the profile, serves and stops on SIGTERM; no key or
+  secret in the image, env or profile (spec 006, [docs/node.md](docs/node.md));
+- **the extension store** - every extension a node loads is the set's, re-signed with the platform's key; the node
+  fetches nothing, and asks the orchestrator to ensure what its catalog, its profile or a `CLUSTER INSTALL` names
+  (spec 056, hugr-platform spec 021; `scripts/extension_store.py` assembles a set without the platform);
 - **the release** - a tag `v*` publishes the image `ghcr.io/hugr-lab/hugr-node:<tag>` (linux amd64 and arm64) after
-  the bootstrap e2e has passed on it, and the `hugr_node` loadable as the release's asset, for a node's boot
-  repository (specs 008, 054, 055);
+  the bootstrap e2e has passed on it, and the `hugr_node` loadable as the release's asset, for a node's extension set
+  (specs 008, 054, 056);
 - **OpenTelemetry** - acl_otel built in (spec 005): the audit, metrics, spans and lineage of acl and tresor exported
   over OTLP and OpenLineage, nothing until an endpoint is set; the destination is one for the whole cluster (a cluster
   profile item, never a group's);
