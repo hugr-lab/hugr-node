@@ -575,7 +575,7 @@ printf 'orch-token-a' >"$TMP/orch-token-a"
 printf 'orch-token-b' >"$TMP/orch-token-b"
 printf 'orch-token-operator' >"$TMP/orch-token-operator" # spec 057: a report of a write made outside the nodes
 cat >"$TMP/orch.py" <<'PY'
-import http.server, json, os, ssl, sys, threading, urllib.parse
+import http.server, json, os, ssl, sys, threading, time, urllib.parse
 set_files, ts_host, issuer, cert, key, port, beats, overlay, ensures, duckdb, reports, polls = sys.argv[1:13]
 labels = {"Bearer orch-token-a": "hugr-node-e2e-a", "Bearer orch-token-b": "hugr-node-e2e-b"}
 # spec 057 (hugr-platform spec 023's node API): the platform's notice - {0, -1} before any report - and the long polls
@@ -583,6 +583,9 @@ labels = {"Bearer orch-token-a": "hugr-node-e2e-a", "Bearer orch-token-b": "hugr
 notice = {"seq": 0, "version": -1}
 moved = threading.Condition()
 HOLD = 3.0
+# a 204 tells a node "something may have changed" (it reads the store): the check of an untold write holds the polls
+# longer while it looks (POST /e2e/hold {"seconds": N}, the operator's token - this fake's own route)
+hold = {"seconds": HOLD}
 class Handler(http.server.BaseHTTPRequestHandler):
     def answer(self, status, body=b"", kind="application/json"):
         self.send_response(status); self.send_header("Content-Length", str(len(body)))
@@ -599,7 +602,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             after = urllib.parse.parse_qs(url.query).get("after")
             with moved:
                 if after is not None:
-                    moved.wait_for(lambda: notice["seq"] != int(after[0]), timeout=HOLD)
+                    start = time.monotonic()   # the hold read again as it waits: a changed hold applies to the open polls
+                    while notice["seq"] == int(after[0]) and time.monotonic() - start < hold["seconds"]:
+                        moved.wait(timeout=0.2)
                 answer = None if after is not None and notice["seq"] == int(after[0]) else json.dumps(notice).encode()
             return self.answer(204) if answer is None else self.answer(200, answer)
         if self.path == "/v1/extensions/sources":   # spec 056: platform.extension_sources
@@ -624,8 +629,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         label = labels.get(self.headers.get("Authorization"))
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-        if self.path == "/v1/policy-written" and self.headers.get("Authorization") == "Bearer orch-token-operator":
+        if self.path in ("/v1/policy-written", "/e2e/hold") and \
+                self.headers.get("Authorization") == "Bearer orch-token-operator":
             label = "operator"
+        if self.path == "/e2e/hold" and label == "operator":
+            with moved:
+                hold["seconds"] = float(json.loads(body)["seconds"])
+            return self.answer(204)
         if not label: return self.answer(401)
         if self.path == "/v1/policy-written":   # spec 057: a node's report, relayed to every long poll
             version = json.loads(body)["version"]
@@ -1072,6 +1082,19 @@ if [ -n "$LAZY_ADBC" ]; then
 	# node b holds its identity policy from here on (acl reads it once per version): the claim maps to nothing yet
 	got="$(mapped_on_b)"
 	[[ "$got" == *"acl: authentication failed"* ]] || fail "a claim no mapping knows was not refused on node b: $got"
+	# a poll's 204 makes a node read the store (a lost notice is read within a hold): no 204 while the check looks -
+	# the polls held from here on, and one held 3 s before it has ended by the time the role is written
+	hold_polls() {
+		curl -sf -o /dev/null --cacert "$TMP/ca.pem" -H "Authorization: Bearer $(cat "$TMP/orch-token-operator")" \
+			-H 'Content-Type: application/json' -d "{\"seconds\": $1}" "https://127.0.0.1:$ORCH_PORT/e2e/hold" ||
+			fail "the fake orchestrator did not take the hold"
+	}
+	hold_polls 120
+	sleep 4
+	# a 204 answered before the hold changed noted "something may have changed": a statement takes it (its freshness
+	# check is due, past acl's interval) before the role is written
+	got="$(mapped_on_b)"
+	[[ "$got" == *"acl: authentication failed"* ]] || fail "a claim no mapping knows was not refused on node b: $got"
 	{
 		echo "LOAD '$PGEXT';"
 		echo "ATTACH 'host=127.0.0.1 port=$PG_PORT dbname=postgres user=postgres password=pg-e2e' AS pg (TYPE postgres);"
@@ -1094,6 +1117,7 @@ if [ -n "$LAZY_ADBC" ]; then
 		"https://127.0.0.1:$ORCH_PORT/v1/policy-written" || fail "the orchestrator did not take the report"
 	mapped() { [[ "$(mapped_on_b)" == *mapped:42* ]]; }
 	wait_for 5 mapped || fail "node b did not read the role once told: $(mapped_on_b)"
+	hold_polls 3 # the polls the notice answered are held 3 s again from their next
 	echo "ok: a role written to the store by another process - node b does not read it untold, and a notice relayed to it makes its next statement read it"
 fi
 
