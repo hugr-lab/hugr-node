@@ -47,6 +47,13 @@ struct AgentEnvironment {
 	//! spec 010: the container, through the Downward API (HUGR_POD_MEMORY, HUGR_POD_CPU) and the spill volume
 	//! (HUGR_TEMP_DIRECTORY, HUGR_TEMP_SIZE)
 	PodResources pod;
+	//! spec 056: the extension set (the node's one extension directory, read-only) and the discovery folder whose
+	//! key it is signed with - two mounts, apart on purpose; how long an ensure may wait (HUGR_ENSURE_TIMEOUT)
+	string extensions_dir = "/var/lib/hugr-node/extensions";
+	string repository_dir = "/var/lib/hugr-node/repository";
+	int64_t ensure_timeout = 300;
+	//! spec 056: spec 055's start variables found set - refused, so a stale pod template is not half-read
+	vector<string> stale_start;
 
 	static AgentEnvironment FromProcess();
 	//! the same variables as a JSON object (hugr_node_bootstrap_plan's `environment :=`)
@@ -83,13 +90,14 @@ struct FirstPolicy {
 struct BootstrapDocument {
 	int64_t version = 0;
 	string node_group;
-	string repository_name = "hugr";
-	string repository_prefix;
+	//! spec 056: the platform's extension sources (`extensions.sources`) - what the profile and the catalog's
+	//! extensions may come from; everything is installed and loaded FROM platform
+	vector<string> extension_sources;
 	//! version 2 names the catalog's secret only: its type (and so the extension) is the secret's, read at the run
 	string catalog_type, catalog_extension, catalog_path, catalog_secret, catalog_schema = "acl";
 	//! spec 055: the extensions the catalog needs, in order, each installed and loaded before it is attached - the
-	//! profile is in the catalog, so the document alone says what reads it. Without a list, the type's scanner from
-	//! duckdb's own repository (spec 054: core; community for mssql)
+	//! profile is in the catalog, so the document alone says what reads it. Without a list, the type's scanner (spec
+	//! 054: from core; community for mssql). Spec 056: `repository` is its source, one of extension_sources
 	struct CatalogExtension {
 		string name, repository, version;
 	};
@@ -105,7 +113,8 @@ struct BootstrapDocument {
 	//! spec 017: the operator's word that this node (the upgrade's canary) migrates the catalog at step 5
 	bool catalog_migrate = false;
 
-	//! refuses an unknown version, a missing field (named) and a prefix that is not https
+	//! refuses an unknown version, a missing field (named), spec 055's `repository` and a catalog extension whose
+	//! source the platform does not list
 	static BootstrapDocument Parse(const string &json);
 };
 

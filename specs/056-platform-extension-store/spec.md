@@ -1,6 +1,6 @@
 # Spec 056: a node loads its extensions from a mounted store, the boot folder goes
 
-- **Status**: accepted (2026-12-11)
+- **Status**: implemented (2026-12-12)
 - **Date**: 2026-12-11
 
 ## Summary
@@ -202,6 +202,30 @@ the person itself.
   - refused without the `cluster` scope;
   - without an orchestrator, `extension_sources` is empty and `extension_store` lists the set's own files.
 - **The platform's demo** (hugr-platform 021) is the end-to-end proof on Kubernetes.
+
+## As built (2026-12-12)
+
+Where the text above left a choice open, the code took these:
+- **The node sets both again at step 1.** The hardening runs `SET GLOBAL extension_directories` and `CREATE OR REPLACE
+  EXTENSION REPOSITORY platform` from the same two variables, so a node started without the script (a build that
+  links httpfs and `hugr_node`: the tests, the e2e) runs the same; the agent refuses 055's variables and a missing
+  folder as the script does. The two folders are absolute paths, neither inside the other.
+- **A version 1 document** (a control plane's) follows the same rules: `extensions` required, `repository` refused.
+- **The folders are read at the paths they were assembled at.** Each file's `.info` names the discovery folder's path
+  as its repository, and duckdb's `INSTALL … FROM platform` is a no-op only when its prefix is that path.
+  `extension_store.py` therefore assembles `<out>/extensions` and `<out>/repository` with duckdb's own CLI
+  (`--duckdb`, the same duckdb version and platform as the files) installing from the folder itself, then leaves the
+  folder with its discovery document alone; a container mounts them at the same paths. On the platform the
+  orchestrator writes each `.info` with the pod's path.
+- **A profile's extension item** installs and loads `FROM platform` with no VERSION wherever it runs: the bootstrap
+  (ensured first with an orchestrator) and the tick's hot apply on the other nodes (not ensured: the writing node's
+  ensure filled every set of that duckdb version; a node whose set lacks it reports the item pending).
+- **A node that read no document has no sources**: every `CLUSTER INSTALL | UPDATE EXTENSION` is refused there.
+- **Refusals.** The orchestrator's sentence comes back as one line of printable ASCII, at most 300 bytes. A non-2xx
+  answer is read with its status (duckdb's `try_request`), so a refusal never carries the URL.
+- **`platform.drift`** lists httpfs and `hugr_node` as `bootstrap`: the start loads them, from the set.
+- **The views' columns**: `extension_sources` flattens `last_fetch` into `last_fetch_at`, `last_fetch_outcome` and
+  `last_fetch_reason`; every column is VARCHAR, as the orchestrator answers them.
 
 ## Alternatives considered
 

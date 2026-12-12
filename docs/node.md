@@ -1,8 +1,8 @@
 # Running a platform node
 
 A platform node is one process: duckdb's own CLI, which loads `hugr_node` at start (spec 055). The image's start
-script (`hugr-node-start`) hardens the process, loads httpfs and `hugr_node` from the node's boot repository, creates
-the repositories the pod names, and runs
+script (`hugr-node-start`) hardens the process, loads httpfs and `hugr_node` from the node's extension set - a mounted
+folder it cannot write - through the one repository it trusts, `platform` (spec 056), and runs
 
 ```sh
 PRAGMA hugr_node_run
@@ -18,25 +18,37 @@ credential comes from tresor when it is used (spec 006).
 A release (a tag `v*`, spec 008) publishes `ghcr.io/hugr-lab/hugr-node:<tag>` for linux amd64 and arm64.
 
 - **What is inside**: duckdb's own CLI (its release's build, checked against the digest its release lists), `tini` and
-  the start script. No extension, no key and no secret: `hugr_node` (acl, tresor and acl_otel built in) and httpfs come
-  from the boot repository at start, the catalog's and the profile's extensions from the repositories after it.
-- **The boot repository** is a folder mounted at `/var/lib/hugr-node/boot` (`HUGR_BOOT_DIR` names another), in
-  duckdb's repository layout, its discovery document (`.well-known/duckdb-extension-repo.json`) naming the key that
-  signs what it holds. `scripts/boot_repository.py <out> <key.pem> <hugr_node.duckdb_extension> --httpfs` assembles one:
-  it re-signs `hugr_node` and duckdb's own httpfs with the key. A new `hugr_node` or httpfs is a new boot repository
-  and a restart, never a new image: duckdb cannot reload an extension it loaded.
+  the start script. No extension, no key and no secret: every extension - `hugr_node` (acl, tresor and acl_otel built
+  in), httpfs, the catalog's and the profile's - comes from the node's extension set (spec 056).
+- **Two folders**, both mounted read-only, kept apart on purpose: the key that checks the set never comes from where
+  the set is written.
+  - **The set**, at `/var/lib/hugr-node/extensions` (`HUGR_EXTENSIONS_DIR`): duckdb's extension-directory layout, the
+    node's one extension directory. Every file in it is signed with one key, httpfs included: a signature is what the
+    administrator approved.
+  - **The discovery folder**, at `/var/lib/hugr-node/repository` (`HUGR_REPOSITORY_DIR`): only
+    `.well-known/duckdb-extension-repo.json`, naming that key. The node reads it once, at its start, when it creates
+    the repository `platform`; a new key reaches it by a restart. It is a local file because httpfs is in the set too:
+    duckdb reads an http or https prefix only through httpfs.
+  - On the platform both are hugr-platform spec 021's mounts: one set of the orchestrator's store, and a ConfigMap.
+    Without the platform, `scripts/extension_store.py <out> <key.pem> <extension>... --httpfs` assembles them: it
+    re-signs each file (and duckdb's own httpfs) with the key and has duckdb's own CLI install it into
+    `<out>/extensions`, from a temporary repository at `<out>/repository`'s path - each file's `.info` names that path,
+    so assemble the folders where the node reads them, or mount them at the same paths.
+  - A new `hugr_node`, httpfs or key is a new set and a restart, never a new image: duckdb cannot reload an extension it
+    loaded.
 - **The base** is `ubuntu:24.04`, the glibc duckdb's linux CLI is built against.
 - **The process**: it runs as uid 10001. `tini` is PID 1, so a SIGTERM reaches the node: one still bootstrapping ends
   at once, and one serving drains.
-- **The emptyDir**: `HOME=/var/lib/hugr-node` is where duckdb installs extensions, so mount an emptyDir there.
-- **The release's other assets**: one archive per platform holds the `hugr_node` loadable, unsigned (a boot
-  repository re-signs it), and the build's own CLI with `hugr_node` linked in (for development and tests; the image
-  does not use it), with `manifest.json` and `SHA256SUMS`.
+- **The emptyDir**: `HOME=/var/lib/hugr-node` is where duckdb keeps its repository record, so mount an emptyDir there.
+  The node installs nothing into it.
+- **The release's other assets**: one archive per platform holds the `hugr_node` loadable, unsigned (the store
+  re-signs it), and the build's own CLI with `hugr_node` linked in (for development and tests; the image does not use
+  it), with `manifest.json` and `SHA256SUMS`.
   - `hugr_node` is built at the image's duckdb version. The third-party extensions a profile installs
     (`postgres_scanner`, `mssql`, `ducklake`, `iceberg`, ...) are duckdb's own builds, from `core` or `community`, or
-    from the repository the profile names (spec 054).
-  - A repository signs them when it takes them in.
-  - `scripts/publish_to_kista.sh <kista> <config> <tenant/channel> <files>` seeds a dev or test kista with them.
+    from another of the platform's sources: the orchestrator fetches them into the store (spec 054, hugr-platform 021).
+  - `scripts/publish_to_kista.sh <kista> <config> <tenant/channel> <files>` seeds a dev or test kista with them, a
+    source the platform may list.
 
 ## The environment
 
@@ -52,15 +64,16 @@ A release (a tag `v*`, spec 008) publishes `ghcr.io/hugr-lab/hugr-node:<tag>` fo
 | `HUGR_QUACK`, `HUGR_QUACK_CERT`, `HUGR_QUACK_KEY` | optional: the quack door |
 | `HUGR_DRAIN_DEADLINE` | seconds to wait for sessions on SIGTERM (default 25) |
 
-The start script's own (spec 055):
+The extension store's (spec 056; the start script and the node read both):
 
 | variable | what |
 | --- | --- |
-| `HUGR_BOOT_DIR` | the boot repository (default `/var/lib/hugr-node/boot`) |
-| `HUGR_HTTPFS_VERSION` | optional: httpfs's version there (default: the latest it holds) |
-| `HUGR_REPOSITORIES` | optional: more repositories, `name=https://prefix` separated by commas; their keys by discovery, over httpfs |
-| `HUGR_NODE_REPOSITORY` | optional: where `hugr_node` comes from (default `boot`) |
-| `HUGR_NODE_VERSION` | optional: its version (default: the latest there) |
+| `HUGR_EXTENSIONS_DIR` | the set (default `/var/lib/hugr-node/extensions`), read-only |
+| `HUGR_REPOSITORY_DIR` | the discovery folder (default `/var/lib/hugr-node/repository`), read-only |
+| `HUGR_ENSURE_TIMEOUT` | how long an ensure waits for the orchestrator, in seconds (default 300) |
+
+A missing folder fails the start, naming it. Spec 055's `HUGR_BOOT_DIR`, `HUGR_REPOSITORIES`, `HUGR_NODE_REPOSITORY`,
+`HUGR_NODE_VERSION` and `HUGR_HTTPFS_VERSION` are refused, named, so a stale pod template is not half-read.
 
 Development only - the node warns in its log when it runs on either:
 
@@ -87,13 +100,16 @@ spec:
       value: /var/run/secrets/hugr/token
     volumeMounts:
     - { name: hugr-identity, mountPath: /var/run/secrets/hugr, readOnly: true }
-    - { name: home, mountPath: /var/lib/hugr-node }   # what duckdb installs from the repositories
-    - { name: boot, mountPath: /var/lib/hugr-node/boot, readOnly: true }   # httpfs and hugr_node (spec 055)
+    - { name: home, mountPath: /var/lib/hugr-node }   # duckdb's repository record
+    - { name: extensions, mountPath: /var/lib/hugr-node/extensions, readOnly: true }   # the set (spec 056)
+    - { name: repository, mountPath: /var/lib/hugr-node/repository, readOnly: true }   # its key
   volumes:
   - name: home
     emptyDir: {}
-  - name: boot
-    <a volume holding the boot repository>
+  - name: extensions
+    <a volume holding the set>
+  - name: repository
+    <a volume holding the discovery folder>
   - name: hugr-identity
     projected:
       sources:
@@ -112,7 +128,7 @@ tresor whose SCOPE is the control plane's URL. The control plane answers with po
 {
   "version": 1,
   "node_group": "analytics",
-  "repository": { "name": "hugr", "prefix": "https://ext.example/<tenant>/<channel>" },
+  "extensions": { "repository": "platform", "sources": ["core", "community"] },
   "catalog": {
     "type": "postgres", "extension": "postgres_scanner",
     "path": "", "secret": "policy_catalog", "schema": "acl"
@@ -121,6 +137,9 @@ tresor whose SCOPE is the control plane's URL. The control plane answers with po
 ```
 
 - `node_group` is optional.
+- `extensions` (spec 056) names the platform's repository - `platform`, the only one a node accepts - and the sources
+  the profile and the catalog may take extensions from. A document without it, or naming a `repository` of its own
+  (spec 055's), is refused.
 - `catalog.secret` names a secret in tresor that carries the whole login: host, port, dbname, user and password.
 - `catalog.extensions` (optional, spec 055) lists what reads the catalog, in order, each installed and loaded before it
   is attached - the profile is in that catalog, so the document alone can say it. A catalog may need several: mssql
@@ -131,15 +150,17 @@ tresor whose SCOPE is the control plane's URL. The control plane answers with po
                  {"name": "mssql", "repository": "community", "version": "v0.3.0"}]
   ```
 
-  `repository` is one the node created (`HUGR_REPOSITORIES`, the document's own) or duckdb's `core` / `community`;
-  without one it is duckdb's own. `version` is optional; duckdb's repositories serve no versioned paths, so a pinned
-  version needs a repository of the platform's.
+  `repository` is the extension's source, one of `extensions.sources`; without one it is duckdb's own. `version` is
+  optional: what the orchestrator is asked to fetch. The node installs and loads each `FROM platform`, with no
+  VERSION - the set holds one build of it.
 - Without a list, the catalog's scanner (`catalog.extension`, or the secret's type in a version 2 document) comes from
-  duckdb's own repository: `community` for `mssql`, `core` for the other scanners (spec 054).
+  duckdb's own source: `community` for `mssql`, `core` for the other scanners (spec 054), which the platform must list.
 
 ## What the node does, in order
 
-1. **Hardening.** Extension repositories allowed; autoinstall and autoload off. No secret is kept on the node's disk:
+1. **Hardening.** The set is the one extension directory, and the repository `platform` is created from the discovery
+   folder - the start script did both before httpfs loaded; the node sets them again, so a build that links httpfs and
+   `hugr_node` runs the same. Autoinstall and autoload off. No secret is kept on the node's disk:
    duckdb's local file storage is given a directory that cannot exist, so it holds nothing and refuses every write,
    while persistent secrets go to the secrets service (native users, `CREATE SECRET … IN`). tresor's requests
    go through duckdb's HTTP client, so they trust `HUGR_CA_FILE`. The load report is served
@@ -147,12 +168,11 @@ tresor whose SCOPE is the control plane's URL. The control plane answers with po
    whose roles hold `observe`. The console reads a node's report there, and that opens no session.
 2. **tresor.** It logs in with the node's identity and attaches the service, acting for sessions.
 3. **The bootstrap document** from the control plane.
-4. **The repository.** `CREATE OR REPLACE EXTENSION REPOSITORY`: the signing keys come from the repository's
-   `.well-known` at every start, so a key rotation needs only a restart.
-5. **The policy catalog.** The node installs and loads the catalog's extensions, attaches the catalog with the secret
-   from tresor, and opens the policy.
-6. **The cluster profile**: settings, extensions, sources, in the profile's order.
-7. **Lock.** No SET, RESET or new repository from here on.
+5. **The policy catalog.** The node installs and loads the catalog's extensions `FROM platform` (with an orchestrator,
+   each ensured in the store first), attaches the catalog with the secret from tresor, and opens the policy.
+6. **The cluster profile**: settings, extensions (each ensured first with an orchestrator, then `FROM platform`),
+   sources, in the profile's order.
+7. **Lock.** No SET, RESET or new repository from here on: the set and the repository stay what step 1 made them.
 8. **Serve.** The doors open last, so a TCP probe on the Flight port is the readiness probe.
 
 The first failing step stops the bootstrap. The error names the step, no port opens, and the process exits non-zero.
@@ -176,9 +196,14 @@ hugr-platform's operator).
 refused then: the orchestrator's document names them. `HUGR_POD_*` and `HUGR_TEMP_*` work without an orchestrator too.
 
 - **The document** (version 2) comes from `GET <HUGR_ORCHESTRATOR>/v1/bootstrap` with the first token as the bearer. It
-  names the group, the node's label, tresor and the node's identity in the IdP, the repository, the catalog's secret
-  and the heartbeat's interval. The catalog's type is the secret's own type, read from tresor before anything is
-  attached.
+  names the group, the node's label, tresor and the node's identity in the IdP, the platform's extension sources, the
+  catalog's secret and the heartbeat's interval. The catalog's type is the secret's own type, read from tresor before
+  anything is attached.
+- **The store** (spec 056). Before it installs an extension its catalog or its profile names, or one a
+  `CLUSTER INSTALL | UPDATE EXTENSION` names, the node asks the orchestrator to ensure it in the store:
+  `POST <HUGR_ORCHESTRATOR>/v1/extensions` with the first token, waiting up to `HUGR_ENSURE_TIMEOUT` (a 503 is tried
+  again). A refusal stops the step, or the statement, in the orchestrator's words. Without an orchestrator nothing is
+  asked, and an extension the set lacks fails as missing.
 - **The node's name.** The node sets `acl_node_group` and `acl_node_label` from the document. Its sessions carry the
   label, so a front routes by it.
 - **The first policy** (spec 015). A platform installed from nothing has an empty catalog: no token verifies, and a

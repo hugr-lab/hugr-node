@@ -15,6 +15,7 @@
 #include "acl_policy_catalog.hpp"
 #include "acl_result_rows.hpp"
 #include "acl_sql_text.hpp"
+#include "hugr_node_extensions.hpp"
 #include "hugr_node_tick.hpp"
 
 #include "duckdb/main/config.hpp"
@@ -923,16 +924,14 @@ vector<string> ClusterItemApplyStatements(const PolicyStore::ClusterItem &item) 
 		return {"SET GLOBAL " + Ident(item.name) + " = " + Quoted(JsonField(item.spec, "value"))};
 	}
 	if (item.kind == "extension") {
-		// spec 054: what the profile names is installed as written - with its VERSION when it names one (duckdb's own
-		// repositories serve no versioned paths: an item from core or community names none)
-		auto version = JsonField(item.spec, "version");
-		auto repo = JsonField(item.spec, "repository");
-		if (repo.empty()) {
-			throw InvalidInputException("acl cluster: extension \"%s\" in the profile names no repository", item.name);
+		// hugr-node spec 056: the item names its source and version - the orchestrator's to fetch into the store; the
+		// node installs (a no-op on the set's file) and loads it FROM platform, the one repository it trusts. The set
+		// holds one build of it: no VERSION
+		if (JsonField(item.spec, "repository").empty()) {
+			throw InvalidInputException("acl cluster: extension \"%s\" in the profile names no source", item.name);
 		}
-		return {"INSTALL " + Ident(item.name) + " FROM " + Ident(repo) +
-		            (version.empty() ? string() : " VERSION " + Quoted(version)),
-		        "LOAD " + Ident(item.name) + " FROM " + Ident(repo)};
+		return {"INSTALL " + Ident(item.name) + " FROM " + hugr_node::PLATFORM_REPOSITORY,
+		        "LOAD " + Ident(item.name) + " FROM " + hugr_node::PLATFORM_REPOSITORY};
 	}
 	if (item.kind == "source") {
 		vector<std::pair<string, string>> options;
@@ -993,62 +992,85 @@ PolicyStore::ClusterAnswer PolicyStore::ClusterExtension(const string &verb, con
 	}
 	if (name.empty() || name.find_first_of("/\\:. '\"") != string::npos) {
 		throw BinderException("acl cluster: \"%s\" is not an extension name - the profile installs an extension "
-		                      "by its name from a trusted repository, never by a path or URL",
+		                      "by its name from the platform's store, never by a path or URL",
 		                      name);
 	}
 	ClusterAnswer answer;
 	answer.item_class = v == "install" ? "hot" : "restart";
 	string repo = repository;
-	string ver = version;   // spec 054: optional - an update without VERSION keeps the item's
-	vector<string> trusted; // the node's user-provided repositories
-	auto require_trusted = [&](const string &candidate) {
-		for (auto &n : trusted) {
-			if (StringUtil::CIEquals(n, candidate)) {
-				return;
-			}
-		}
-		// spec 054: duckdb's own repositories too - core and community, named
-		if (StringUtil::CIEquals(candidate, "core") || StringUtil::CIEquals(candidate, "community")) {
-			return;
-		}
-		throw BinderException("acl cluster: \"%s\" is not a trusted repository of this node - the profile installs "
-		                      "from core, community or a repository created with CREATE EXTENSION REPOSITORY",
-		                      candidate);
-	};
+	string ver = version; // spec 054: optional - an update without VERSION keeps the item's
+	string current;       // the item as read before the ensure: the write refuses a change made meanwhile
 	if (v != "remove") {
-		// spec 054: the VERSION is the profile's to name or not - duckdb's own repositories serve no versioned paths;
-		// the repository is a trusted one of the node's (duckdb 2.0 CREATE EXTENSION REPOSITORY), or core /
-		// community named by FROM - never a path or URL
-		auto repos = NodeQuery(*db, "SELECT repository_name FROM duckdb_extension_repositories() WHERE type = "
-		                            "'USER_PROVIDED' ORDER BY 1");
-		ResultRows rows(*repos);
-		for (idx_t i = 0; i < rows.Count(); i++) {
-			trusted.push_back(rows.GetValue(0, i).ToString());
+		// hugr-node spec 056: the item names its source, one of the platform's (the bootstrap document's
+		// extensions.sources) - an install by FROM, an update by FROM or the item's own; the orchestrator fetches it
+		// into the store before anything is written, and the node installs and loads it FROM platform
+		auto platform = hugr_node::GetPlatformExtensions(*db);
+		if (!platform.booted) {
+			throw BinderException("acl cluster: this node has no extension sources - the platform's bootstrap document "
+			                      "lists them (extensions.sources); an extension comes from the platform's store "
+			                      "(hugr-node spec 056)");
 		}
-		// spec 019: an update without FROM keeps the item's repository - read with the item, below
 		if (repo.empty() && v == "install") {
-			if (trusted.size() != 1) {
-				throw BinderException("acl cluster: name the repository with FROM <name> - this node trusts %s",
-				                      trusted.empty()
-				                          ? string("no user-provided repository (CREATE EXTENSION REPOSITORY)")
-				                          : StringUtil::Join(trusted, ", "));
-			}
-			repo = trusted[0];
+			throw BinderException("acl cluster: name the source with FROM <source> - an install names its source; the "
+			                      "platform's are: %s",
+			                      hugr_node::SourcesText(platform.sources));
 		}
-		if (!repo.empty()) {
-			require_trusted(repo);
+		ReadFn read = [&](const string &sql) {
+			return catalog->Query(sql);
+		};
+		RequireScope(read, *catalog, scope);
+		current = CurrentSpec(read, *catalog, scope, "extension", name);
+		if (v == "install" && !current.empty()) {
+			throw BinderException("acl cluster: extension \"%s\" is already in the profile - UPDATE EXTENSION "
+			                      "changes its version",
+			                      name);
+		}
+		if (v == "update" && current.empty()) {
+			throw BinderException("acl cluster: extension \"%s\" is not in the profile", name);
+		}
+		if (v == "update") {
+			// spec 019: an update keeps what it does not name - the item's source and its version (spec 054)
+			if (ver.empty()) {
+				ver = JsonField(current, "version");
+			}
+			if (repo.empty()) {
+				repo = JsonField(current, "repository");
+				if (!hugr_node::IsPlatformSource(platform.sources, repo)) {
+					throw BinderException("acl cluster: extension \"%s\" comes from \"%s\", which the platform's "
+					                      "sources no longer list - name its source with FROM (the platform's are: %s)",
+					                      name, repo, hugr_node::SourcesText(platform.sources));
+				}
+			}
+		}
+		if (!hugr_node::IsPlatformSource(platform.sources, repo)) {
+			throw BinderException("acl cluster: \"%s\" is not one of the platform's extension sources (%s) - an "
+			                      "extension comes from a source the platform lists, never a path or URL",
+			                      repo, hugr_node::SourcesText(platform.sources));
+		}
+		if (platform.orchestrator) {
+			auto ensured = hugr_node::EnsureExtension(platform, {name, repo, ver, v == "update"});
+			if (v == "update" && ensured.next_start) {
+				answer.note = "the orchestrator made a new set for it - each node takes it at its next start, once its "
+				              "group has moved to the set";
+			}
+		} else if (v == "install" && !platform.extensions_dir.empty() &&
+		           !db->GetFileSystem().FileExists(hugr_node::SetFileOf(platform.extensions_dir, name))) {
+			// no orchestrator: nothing is asked - the set holds it, or the install is refused before any item
+			throw BinderException("acl cluster: extension \"%s\" is not in this node's set, and no orchestrator "
+			                      "fetches it (hugr-node spec 056)",
+			                      name);
 		}
 	}
 	answer.version = catalog->WriteWithReads(
 	    [&](const ReadFn &read, vector<string> &statements) {
 		    RequireScope(read, *catalog, scope);
-		    auto current = CurrentSpec(read, *catalog, scope, "extension", name);
-		    if (v == "install" && !current.empty()) {
-			    throw BinderException("acl cluster: extension \"%s\" is already in the profile - UPDATE EXTENSION "
-			                          "changes its version",
+		    auto now = CurrentSpec(read, *catalog, scope, "extension", name);
+		    if (v != "remove" && now != current) {
+			    throw BinderException("acl cluster: extension \"%s\" changed in the profile while its source was "
+			                          "asked - run the statement again",
 			                          name);
 		    }
-		    if (v != "install" && current.empty()) {
+		    if (v == "remove" && now.empty()) {
 			    throw BinderException("acl cluster: extension \"%s\" is not in the profile", name);
 		    }
 		    if (v == "remove") {
@@ -1067,35 +1089,16 @@ PolicyStore::ClusterAnswer PolicyStore::ClusterExtension(const string &verb, con
 			    statements.push_back(DeleteItem(*catalog, scope, "extension", name));
 			    return;
 		    }
-		    // spec 019: an update keeps what it does not name - the item's repository (still one this node
-		    // trusts), its version (spec 054) and its comment
+		    // spec 019: an update keeps its comment when it names none
 		    auto note = comment;
-		    if (v == "update") {
-			    if (ver.empty()) {
-				    ver = JsonField(current, "version");
-			    }
-			    if (repository.empty()) {
-				    repo = JsonField(current, "repository");
-				    bool known = StringUtil::CIEquals(repo, "core") || StringUtil::CIEquals(repo, "community");
-				    for (auto &n : trusted) {
-					    known = known || StringUtil::CIEquals(n, repo);
-				    }
-				    if (!known) {
-					    throw BinderException("acl cluster: extension \"%s\" comes from \"%s\", which this node no "
-					                          "longer trusts - name its repository with FROM",
-					                          name, repo);
-				    }
-			    }
-			    if (note.empty()) {
-				    note = CurrentComment(read, *catalog, scope, "extension", name);
-			    }
+		    if (v == "update" && note.empty()) {
+			    note = CurrentComment(read, *catalog, scope, "extension", name);
 		    }
-		    // spec 103: version and repository only - DuckDB verifies the repository's signature at every
-		    // INSTALL and LOAD, and a released version is immutable there; a hash of the signed file would
-		    // change with every key rotation and differ per channel for the same code
+		    // spec 103: version and source only - DuckDB verifies the platform's signature at every INSTALL and
+		    // LOAD; a hash of the signed file would change with every key rotation
 		    auto spec = JsonObjectOf({{"version", ver}, {"repository", repo}});
 		    statements.push_back(
-		        UpsertItem(*catalog, scope, "extension", name, spec, answer.item_class, note, !current.empty()));
+		        UpsertItem(*catalog, scope, "extension", name, spec, answer.item_class, note, !now.empty()));
 	    },
 	    "config_version",
 	    [&](int64_t) {
@@ -1105,13 +1108,14 @@ PolicyStore::ClusterAnswer PolicyStore::ClusterExtension(const string &verb, con
 			    return;
 		    }
 		    if (v != "install") {
-			    answer.note = "restart class - a running process cannot unload or reload an extension; each node "
-			                  "reports it pending until it restarts (the orchestrator rolls it)";
+			    if (answer.note.empty()) {
+				    answer.note = "restart class - a running process cannot unload or reload an extension; each node "
+				                  "reports it pending until it restarts (the orchestrator rolls it)";
+			    }
 			    return;
 		    }
-		    NodeQuery(*db, "INSTALL " + Ident(name) + " FROM " + Ident(repo) +
-		                       (ver.empty() ? string() : " VERSION " + Quoted(ver)));
-		    NodeQuery(*db, "LOAD " + Ident(name) + " FROM " + Ident(repo));
+		    NodeQuery(*db, "INSTALL " + Ident(name) + " FROM " + hugr_node::PLATFORM_REPOSITORY);
+		    NodeQuery(*db, "LOAD " + Ident(name) + " FROM " + hugr_node::PLATFORM_REPOSITORY);
 		    answer.applied_here = true;
 		    NoteAppliedHere(*db, "extension", name);
 	    });
@@ -2033,7 +2037,10 @@ vector<PolicyStore::DriftRow> PolicyStore::ClusterDrift() {
 			out.push_back({"extension", name, same ? "same" : "differs", version, wanted, item->second->scope});
 			continue;
 		}
-		bool bootstrap = StringUtil::CIEquals(name, "acl") || StringUtil::Contains(StringUtil::Upper(mode), "STATIC");
+		// hugr-node spec 056: the start loads httpfs and hugr_node FROM platform before the bootstrap - the node's own
+		bool bootstrap = StringUtil::CIEquals(name, "acl") || StringUtil::CIEquals(name, "httpfs") ||
+		                 StringUtil::CIEquals(name, "hugr_node") ||
+		                 StringUtil::Contains(StringUtil::Upper(mode), "STATIC");
 		out.push_back({"extension", name, bootstrap ? "bootstrap" : "node_only", version, "", ""});
 	}
 	for (auto &item : profile[1]) {
@@ -2820,8 +2827,8 @@ arena_ptr<TransformResultValue> FinalizeClusterExtension(PEGTransformer &transfo
 		if (keyword == "sha256") {
 			// spec 103: refused, never ignored - a script that still pins a hash must not believe it does
 			throw BinderException("acl admin: SHA256 is no longer part of the cluster profile (spec 103) - DuckDB "
-			                      "verifies the repository's signature at every INSTALL and LOAD; name the VERSION and "
-			                      "the repository");
+			                      "verifies the platform's signature at every INSTALL and LOAD; name the VERSION and "
+			                      "the source");
 		}
 		if (verb == "remove") {
 			throw BinderException("acl admin: CLUSTER REMOVE EXTENSION names the extension only - %s is an install's "
@@ -3147,7 +3154,7 @@ void RegisterClusterRules() {
 	vector<MgmtStatementForm> forms {
 	    {"AclClusterExtension",
 	     {"install", "update", "remove"},
-	     StringUtil::Format("write CLUSTER INSTALL | UPDATE EXTENSION <name> [VERSION '<version>'] [FROM <repository>] "
+	     StringUtil::Format("write CLUSTER INSTALL | UPDATE EXTENSION <name> [VERSION '<version>'] [FROM <source>] "
 	                        "%s [COMMENT '<text>'], or CLUSTER REMOVE EXTENSION <name> %s",
 	                        group, group)},
 	    {"AclClusterAttach",

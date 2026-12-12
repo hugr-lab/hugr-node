@@ -3,20 +3,23 @@
 # Keycloak (the node's identity - the realm's keynode client, private_key_jwt: the dev flow, as there is no Kubernetes
 # here), tresor-server (the catalog's Postgres login and the control plane's token, static secrets - it and Keycloak
 # over plain http on loopback, HUGR_TRESOR_INSECURE_HTTP: a Go service on macOS cannot be made to trust a test CA), a
-# Postgres holding the policy catalog and its cluster profile, kista in its dev profile over https (a channel for the
-# build's duckdb version, the release's own extensions published into it) and a fake control plane over https serving the
-# bootstrap document - every https server behind a CA made for this run. Checked:
+# Postgres holding the policy catalog and its cluster profile, the node's extension store (spec 056: a read-only set and
+# its discovery folder, assembled by scripts/extension_store.py with a key made for the run - duckdb's postgres_scanner
+# in it, and the release's own extensions with ASSETS_DIR) and a fake control plane over https serving the bootstrap
+# document - every https server behind a CA made for this run. Checked:
 #   1. the node fetches the bootstrap document with the control plane's token from tresor;
-#   2. it trusts the repository by its discovery document, and installs postgres_scanner from duckdb's core;
+#   2. it installs postgres_scanner FROM platform - a no-op on the set's file - and every extension it loaded from a file
+#      is in the set, signed with the run's key (unsigned extensions off); a profile item the set lacks, with no
+#      orchestrator to ask, fails the start as missing;
 #   3. it attaches the policy catalog with the secret from tresor;
 #   4. it applies the cluster profile (a setting, a source) and reports the profile's version;
 #   5. it serves Flight;
 #   6. on SIGTERM it drains, stops and exits 0;
 #   7. a broken step (a secret the service does not have) stops the bootstrap with the step named, and no port opens.
 # Then the orchestrated entry (spec 010): a fake orchestrator over https answers a document v2 to each node's token
-# and records their heartbeats, and two nodes run on the one catalog:
+# and records their heartbeats and their ensures (spec 056), and two nodes run on the one catalog:
 #   8. both enter through the orchestrator, log in to tresor with the document's identity, take the catalog's type from
-#      its secret, and serve;
+#      its secret, ask the orchestrator to ensure its scanner from core before installing it, and serve;
 #   9. the engine's defaults follow HUGR_POD_*, and a profile memory_limit and threads above the pod are cut - drift,
 #      not pending;
 #  10. a hot ATTACH written on the catalog is in effect on both within a tick, reported applied at the new version;
@@ -36,7 +39,10 @@
 #      policy, passthrough); the same token from another application is refused.
 #  17b. a lazy source (spec 035 stage 2), written on the first node over Flight by the administrator: neither node
 #      attaches it (the second's bootstrap skips it), the first attaches it for a policy write and for a read,
-#      detaches it after its idle minute, and a read attaches it again (needs python's adbc_driver_flightsql).
+#      detaches it after its idle minute, and a read attaches it again (needs python's adbc_driver_flightsql);
+#  17c. spec 056's cluster rules over Flight: an install names its source, one of the platform's; the orchestrator's
+#      refusal comes back in its words; an install it ensures is written and loaded FROM platform; the store's views
+#      read the orchestrator (needs python's adbc_driver_flightsql).
 # Then an upgrade's catalog migration (spec 017), on the first catalog stamped one schema version back:
 #  18. a node not told to migrate stops at step 5 with acl's "migrate it first", and opens no port;
 #  19. a node told (the document's catalog.migrate) migrates it, serves, and its heartbeat carries its DuckDB release,
@@ -45,18 +51,17 @@
 # fetched from extensions.duckdb.org (spec 054). A missing tool or build is a SKIP (exit 0) on a developer's machine; CI asserts the
 # run happened.
 #
-#   test/e2e/bootstrap/run.sh   # TRESOR_SERVER_DIR / REPOSITORY_DIR = checkouts to build; otherwise their main is cloned
-#   (no KISTA_* variable here: kista reads its configuration from them)
+#   test/e2e/bootstrap/run.sh   # TRESOR_SERVER_DIR = a checkout to build; otherwise its main is cloned
 #
 # The release (spec 008) runs it on what it is about to publish: NODE_IMAGE=<image> starts the node as that image's
-# container (docker run --network host, its own user, tini as PID 1 - Linux only), and ASSETS_DIR=<release assets>
-# seeds the repository with every extension of the release - through scripts/publish_to_kista.sh, so kista's intake
-# checks each of them; the catalog's extension still comes from duckdb's core (spec 054).
+# container (docker run --network host, its own user, tini as PID 1 - Linux only, the run's folders mounted at their
+# own paths: each .info names the discovery folder's), and ASSETS_DIR=<release assets> puts every extension of the
+# release into the set; the catalog's extension still comes from duckdb's core (spec 054).
 #
-# spec 055: NODE_CLI=<duckdb's own CLI> starts the node as the image does - the start script on that CLI, httpfs and
-# hugr_node loaded from a boot repository this run assembles (scripts/boot_repository.py: the build's hugr_node, or
-# the release's with ASSETS_DIR, and duckdb's own httpfs, re-signed with a key made for the run). NODE_IMAGE starts
-# the image on such a boot repository too.
+# spec 056: NODE_CLI=<duckdb's own CLI> starts the node as the image does - the start script on that CLI, httpfs and
+# hugr_node loaded FROM platform out of the set (the build's hugr_node, or the release's with ASSETS_DIR, and duckdb's
+# own httpfs, re-signed with the run's key); and the start's refusals - a missing folder, spec 055's variables, a set
+# without hugr_node, a discovery document naming another key. NODE_IMAGE starts the image on the same set.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 DUCKDB="${DUCKDB:-$ROOT/build/release/duckdb}"
@@ -72,7 +77,6 @@ fi
 PGEXT="${PGEXT:-}"
 KC_PORT="${KEYCLOAK_PORT:-18680}"
 TS_PORT="${TRESOR_SERVER_PORT:-18643}"
-REPO_PORT="${REPOSITORY_PORT:-18744}"
 CP_PORT="${CONTROL_PLANE_PORT:-18745}"
 ORCH_PORT="${ORCHESTRATOR_PORT:-18746}"
 IDP_PORT="${IDP_PORT:-18747}"
@@ -103,7 +107,7 @@ if [ -n "$NODE_CLI" ]; then
 	[ -x "$NODE_CLI" ] || fail "no duckdb CLI at $NODE_CLI (NODE_CLI)"
 fi
 [ -f "$ROOT/tresor/server/docker-compose.yml" ] || skip "no tresor submodule (git submodule update --init tresor)"
-for port in "$TS_PORT" "$REPO_PORT" "$CP_PORT" "$PG_PORT" "$FLIGHT_PORT" "$ORCH_PORT" "$IDP_PORT" "$FLIGHT_A_PORT" \
+for port in "$TS_PORT" "$CP_PORT" "$PG_PORT" "$FLIGHT_PORT" "$ORCH_PORT" "$IDP_PORT" "$FLIGHT_A_PORT" \
 	"$FLIGHT_B_PORT"; do
 	if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then fail "127.0.0.1:$port is taken"; fi
 done
@@ -112,8 +116,8 @@ TMP="$(mktemp -d)"
 COMPOSE=(docker compose -p hugr-node-bootstrap-kc -f "$ROOT/tresor/server/docker-compose.yml")
 PG_CONTAINER="hugr-node-bootstrap-pg"
 cleanup() {
-	for pid in "${NODE_PID:-}" "${NODE_A_PID:-}" "${NODE_B_PID:-}" "${SERVER_PID:-}" "${KISTA_PID:-}" "${CP_PID:-}" \
-		"${ORCH_PID:-}" "${IDP_PID:-}"; do
+	for pid in "${NODE_PID:-}" "${NODE_A_PID:-}" "${NODE_B_PID:-}" "${SERVER_PID:-}" "${CP_PID:-}" "${ORCH_PID:-}" \
+		"${IDP_PID:-}"; do
 		[ -n "$pid" ] && kill "$pid" 2>/dev/null || true
 	done
 	docker rm -f "$PG_CONTAINER" >/dev/null 2>&1 || true
@@ -121,6 +125,7 @@ cleanup() {
 		[ -z "$container" ] || docker rm -f "$container" >/dev/null 2>&1 || true
 	done
 	[ "${KEEP_KEYCLOAK:-0}" = 1 ] || "${COMPOSE[@]}" down >/dev/null 2>&1 || true
+	chmod -R u+w "$TMP" 2>/dev/null || true # the set is read-only
 	rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -216,62 +221,37 @@ if [ -z "$PGEXT" ]; then
 		skip "duckdb's postgres_scanner for $ddb_version/$ddb_platform could not be fetched (offline?)"
 fi
 
-# --- kista: a channel for the build's duckdb version, the release's own extensions in it -----------------------------
-if [ -n "${REPOSITORY_DIR:-}" ]; then
-	kista_src="$(cd "$REPOSITORY_DIR" && pwd)"
-else
-	# the release the platform's umbrella chart pins (hugr-platform charts/hugr), never main: kista's main moves
-	# (its spec 0030 asks a version's core extensions) and would break this test from outside
-	git clone -q --depth 1 --branch "${KISTA_REF:-v0.1.4}" https://github.com/hugr-lab/duckdb-extension-repository \
-		"$TMP/kista-src" 2>/dev/null || fail "no kista at ${KISTA_REF:-v0.1.4}"
-	kista_src="$TMP/kista-src"
+# --- spec 056: the extension store - a set and its discovery folder, every file re-signed with a key made for the run -
+# duckdb's postgres_scanner (the catalog's scanner), and for duckdb's own CLI (NODE_CLI, NODE_IMAGE) hugr_node and
+# httpfs; with ASSETS_DIR, every extension of the release. Installed into the set by the build's CLI (the same duckdb
+# version and platform), at the folders' own paths, which a node reads them at; the set is then made read-only
+read -r ddb_version ddb_platform < <("$DUCKDB" -no-agent -noheader -list -c \
+	"SELECT library_version || ' ' || (SELECT platform FROM pragma_platform()) FROM pragma_version()")
+STORE="$TMP/store"
+SET_FILES="$STORE/extensions/$ddb_version/$ddb_platform/repositories/platform"
+store_files=("$PGEXT")
+store_flags=()
+if [ -n "$NODE_CLI" ] || [ -n "$NODE_IMAGE" ]; then
+	boot_node="$ROOT/build/release/extension/hugr_node/hugr_node.duckdb_extension"
+	[ -z "$ASSETS_DIR" ] || boot_node="$ASSETS_DIR/hugr_node.duckdb_extension"
+	[ -f "$boot_node" ] || fail "no hugr_node loadable at $boot_node for the set"
+	store_files+=("$boot_node")
+	store_flags+=(--httpfs)
 fi
-(cd "$kista_src" && GOWORK=off CGO_ENABLED=0 go build -o "$TMP/bin/kista" ./cmd/kista) || fail "kista did not build"
-mkdir -p "$TMP/kista/keys"
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$TMP/kista/keys/e2e.pem" 2>/dev/null
-cat >"$TMP/kista/kista.yaml" <<EOF
-profile: dev
-store: {kind: sqlite, sqlite: {path: $TMP/kista/kista.db}}
-signers: {file_dir: $TMP/kista/keys}
-serve:
-  public_url: https://127.0.0.1:$REPO_PORT
-  listeners:
-    - addr: 127.0.0.1:$REPO_PORT
-      scheme: https
-      tls: {cert_file: $TMP/tls.crt, key_file: $TMP/tls.key}
-EOF
-kista() { exec_kista=(env $(env | sed -n "s/^\(KISTA_[A-Za-z0-9_]*\)=.*/-u \1/p") "$TMP/bin/kista"); "${exec_kista[@]}" "$@"; }
-ka() {
-	kista admin -config "$TMP/kista/kista.yaml" "$@" 2>>"$TMP/kista-admin.log" || {
-		cat "$TMP/kista-admin.log" >&2
-		fail "kista admin $1 failed"
-	}
+for seed in ${SEED[@]+"${SEED[@]}"}; do
+	[ "$(basename "$seed")" = hugr_node.duckdb_extension ] || store_files+=("$seed")
+done
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$TMP/store-key.pem" 2>/dev/null
+python3 "$ROOT/scripts/extension_store.py" "$STORE" "$TMP/store-key.pem" "${store_files[@]}" ${store_flags[@]+"${store_flags[@]}"} \
+	--duckdb "$DUCKDB" >"$TMP/store.log" 2>&1 || {
+	rm -f "$TMP/store-key.pem"
+	cat "$TMP/store.log" >&2
+	fail "the extension store was not assembled"
 }
-ka migrate >/dev/null
-ka tenant create hugr >/dev/null
-ka channel create hugr/e2e -kind signed >/dev/null
-ka key add hugr/e2e -signer file:e2e.pem -active >/dev/null
-# the duckdb version and the releases: what a dev or test repository is seeded with (spec 008) - the release's own
-# extensions when it runs on its assets; a build of a developer's seeds nothing (spec 054: the third-party ones come from
-# duckdb's repositories)
-if [ "${#SEED[@]}" -gt 0 ]; then
-	"$ROOT/scripts/publish_to_kista.sh" "$TMP/bin/kista" "$TMP/kista/kista.yaml" hugr/e2e "${SEED[@]}" \
-		>"$TMP/publish.log" 2>&1 || {
-		cat "$TMP/publish.log" >&2
-		fail "publishing the build's extensions into kista failed"
-	}
-	sed -n 's/^published/  published/p' "$TMP/publish.log"
-fi
-echo "  kista on https://127.0.0.1:$REPO_PORT (channel hugr/e2e)"
-(exec env $(env | sed -n "s/^\(KISTA_[A-Za-z0-9_]*\)=.*/-u \1/p") "$TMP/bin/kista" serve -config "$TMP/kista/kista.yaml") \
-	>"$TMP/kista.log" 2>&1 &
-KISTA_PID=$!
-PREFIX="https://127.0.0.1:$REPO_PORT/hugr/e2e"
-for _ in $(seq 100); do curl -sf --cacert "$TMP/ca.pem" "$PREFIX/.well-known/duckdb-extension-repo.json" >/dev/null && break; sleep 0.2; done
-curl -sf --cacert "$TMP/ca.pem" "$PREFIX/.well-known/duckdb-extension-repo.json" >/dev/null || {
-	cat "$TMP/kista.log" >&2
-	fail "kista did not come up"
-}
+rm -f "$TMP/store-key.pem"
+sed -n 's/^  \([a-z_0-9]* .*\)$/  set: \1/p' "$TMP/store.log"
+chmod -R a-w "$STORE/extensions"
+echo "  the set at $STORE/extensions (read-only), its discovery folder at $STORE/repository"
 
 # --- the operator seeds the service and the policy catalog -----------------------------------------------------------
 cat >"$TMP/seed.sql" <<EOF
@@ -298,6 +278,8 @@ ACL ADMIN CLUSTER ADD SCRIPT 10_first BEFORE SOURCES AS 'SET GLOBAL preserve_ins
 ACL ADMIN CLUSTER ADD SCRIPT 20_after_src AFTER SOURCE e2e_src AS 'CREATE TABLE e2e_src.main.marked AS SELECT getvariable(''acl_node_label'') IS NOT NULL AS labelled';
 ACL ADMIN CLUSTER ADD SCRIPT 25_retry AFTER SOURCES AS 'SELECT * FROM e2e_later' ON ERROR RETRY;
 ACL ADMIN CLUSTER ADD SCRIPT 30_last AFTER SOURCES AS 'SELECT CASE WHEN (SELECT labelled FROM e2e_src.main.marked) THEN 1 ELSE error(''unlabelled'') END';
+-- spec 056: a node serves only when every extension it loaded from a file is the set's, and unsigned ones are off
+ACL ADMIN CLUSTER ADD SCRIPT 40_store AFTER SOURCES AS 'SELECT CASE WHEN count(*) FILTER (WHERE starts_with(install_path, ''$STORE/extensions/'')) > 0 AND count(*) FILTER (WHERE install_mode <> ''STATICALLY_LINKED'' AND NOT starts_with(coalesce(install_path, ''''), ''$STORE/extensions/'')) = 0 AND NOT current_setting(''allow_unsigned_extensions'') THEN 1 ELSE error(''an extension loaded from outside the set'') END FROM duckdb_extensions() WHERE loaded' ON ERROR FAIL NODE;
 SELECT 'version:' || acl_cluster_version();
 EOF
 "$DUCKDB" -no-agent -unsigned -bail -csv -noheader <"$TMP/seed.sql" >"$TMP/seed.log" 2>&1 || true
@@ -310,7 +292,7 @@ VERSION="$(sed -n 's/^version://p' "$TMP/seed.log")"
 # --- the control plane: the bootstrap document, only with the token tresor hands the node -----------------------------
 document() { # <secret name>
 	cat <<EOF
-{"version": 1, "repository": {"name": "hugr", "prefix": "$PREFIX"},
+{"version": 1, "extensions": {"repository": "platform", "sources": ["core"]},
  "catalog": {"type": "postgres", "extension": "postgres_scanner", "path": "", "secret": "$1", "schema": "acl"}}
 EOF
 }
@@ -335,43 +317,56 @@ python3 "$TMP/cp.py" "$TMP/bootstrap.json" "$TMP/tls.crt" "$TMP/tls.key" "$CP_PO
 CP_PID=$!
 for _ in $(seq 50); do curl -s -o /dev/null --cacert "$TMP/ca.pem" "https://127.0.0.1:$CP_PORT/" && break; sleep 0.1; done
 
-# --- spec 055: the boot repository - httpfs and hugr_node, re-signed with a key made for this run ----------------------
+# --- spec 056: the start on duckdb's own CLI, and what it refuses ---------------------------------------------------
 NODE_PATH="$PATH"
-if [ -n "$NODE_CLI" ] || [ -n "$NODE_IMAGE" ]; then
-	boot_node="$ROOT/build/release/extension/hugr_node/hugr_node.duckdb_extension"
-	[ -z "$ASSETS_DIR" ] || boot_node="$ASSETS_DIR/hugr_node.duckdb_extension"
-	[ -f "$boot_node" ] || fail "no hugr_node loadable at $boot_node for the boot repository"
-	openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$TMP/boot-key.pem" 2>/dev/null
-	python3 "$ROOT/scripts/boot_repository.py" "$TMP/boot" "$TMP/boot-key.pem" "$boot_node" --httpfs |
-		sed 's/^/  /' || fail "the boot repository was not assembled"
-	rm -f "$TMP/boot-key.pem"
-	if [ -n "$NODE_CLI" ]; then
-		mkdir -p "$TMP/node-bin" && ln -sf "$NODE_CLI" "$TMP/node-bin/duckdb"
-		NODE_PATH="$TMP/node-bin:$PATH"
-		# a boot repository whose discovery document names another key: httpfs is refused, the node does not start
-		cp -R "$TMP/boot" "$TMP/boot-other" && mkdir -p "$TMP/other-home"
-		openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$TMP/other-key.pem" 2>/dev/null
-		printf '{"version": 1, "signature_keys": ["%s"]}' \
-			"$(openssl rsa -in "$TMP/other-key.pem" -pubout -outform DER 2>/dev/null | base64 | tr -d '\n')" \
-			>"$TMP/boot-other/.well-known/duckdb-extension-repo.json"
-		if env -i PATH="$NODE_PATH" HOME="$TMP/other-home" HUGR_BOOT_DIR="$TMP/boot-other" \
-			sh "$ROOT/docker/hugr-node-start" >"$TMP/other.log" 2>&1; then
-			fail "a boot repository naming another key started the node"
+if [ -n "$NODE_CLI" ]; then
+	mkdir -p "$TMP/node-bin" && ln -sf "$NODE_CLI" "$TMP/node-bin/duckdb"
+	NODE_PATH="$TMP/node-bin:$PATH"
+	start_refused() { # <log> <what the refusal says> <variable=value>...: the start fails, saying it
+		local log="$1" expected="$2"
+		shift 2
+		mkdir -p "$TMP/refused-home"
+		if env -i PATH="$NODE_PATH" HOME="$TMP/refused-home" "$@" sh "$ROOT/docker/hugr-node-start" >"$log" 2>&1; then
+			fail "the node started, which should have been refused for: $expected"
 		fi
-		grep -q "doesn't have a valid signature" "$TMP/other.log" || {
-			cat "$TMP/other.log" >&2
-			fail "a boot repository naming another key was not refused for httpfs's signature"
+		grep -q "$expected" "$log" || {
+			cat "$log" >&2
+			fail "the start was not refused for: $expected"
 		}
-		echo "ok: a boot repository whose discovery document names another key refuses httpfs - the node does not start"
-	fi
+	}
+	store_env=(HUGR_EXTENSIONS_DIR="$STORE/extensions" HUGR_REPOSITORY_DIR="$STORE/repository")
+	start_refused "$TMP/no-set.log" "no extension set at" HUGR_EXTENSIONS_DIR="$TMP/nowhere" \
+		HUGR_REPOSITORY_DIR="$STORE/repository"
+	start_refused "$TMP/no-folder.log" "no discovery folder at" HUGR_EXTENSIONS_DIR="$STORE/extensions" \
+		HUGR_REPOSITORY_DIR="$TMP/nowhere"
+	for stale in HUGR_BOOT_DIR HUGR_REPOSITORIES HUGR_NODE_REPOSITORY HUGR_NODE_VERSION HUGR_HTTPFS_VERSION; do
+		start_refused "$TMP/stale.log" "$stale belongs to spec 055's start" "${store_env[@]}" "$stale=x"
+	done
+	# a set without hugr_node: a copy of the set, its hugr_node gone
+	cp -R "$STORE/extensions" "$TMP/set-without" && chmod -R u+w "$TMP/set-without"
+	find "$TMP/set-without" -name 'hugr_node.duckdb_extension*' -exec rm -f {} +
+	start_refused "$TMP/no-hugr-node.log" "the set holds no hugr_node" HUGR_EXTENSIONS_DIR="$TMP/set-without" \
+		HUGR_REPOSITORY_DIR="$STORE/repository"
+	# a discovery document naming another key: the set's httpfs does not verify, the node does not start
+	discovery="$STORE/repository/.well-known/duckdb-extension-repo.json"
+	cp "$discovery" "$TMP/discovery.json"
+	openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$TMP/other-key.pem" 2>/dev/null
+	printf '{"version": 1, "signature_keys": ["%s"]}' \
+		"$(openssl rsa -in "$TMP/other-key.pem" -pubout -outform DER 2>/dev/null | base64 | tr -d '\n')" >"$discovery"
+	rm -f "$TMP/other-key.pem"
+	start_refused "$TMP/other.log" "httpfs.duckdb_extension\" could not be loaded because its signature is either missing or invalid" \
+		"${store_env[@]}"
+	cp "$TMP/discovery.json" "$discovery"
+	echo "ok: the start refuses a missing set or discovery folder, spec 055's variables, a set without hugr_node, and a discovery document naming another key (httpfs does not verify)"
 fi
 
 # --- the node: nothing but its environment ---------------------------------------------------------------------------
-node_env=(env -i PATH="$NODE_PATH" HOME="$TMP/node-home" HUGR_BOOT_DIR="$TMP/boot"
+node_env=(env -i PATH="$NODE_PATH" HOME="$TMP/node-home" HUGR_EXTENSIONS_DIR="$STORE/extensions"
+	HUGR_REPOSITORY_DIR="$STORE/repository"
 	HUGR_TRESOR="$TS_HOST" HUGR_TRESOR_INSECURE_HTTP=1 HUGR_IDENTITY_ISSUER="$ISSUER" HUGR_IDENTITY_CLIENT_ID=keynode
 	HUGR_IDENTITY_PRIVATE_KEY_FILE="$TMP/node-key.pem" HUGR_CONTROL_PLANE="https://127.0.0.1:$CP_PORT"
 	HUGR_CA_FILE="$TMP/ca-bundle.pem" HUGR_FLIGHT="grpc://localhost:$FLIGHT_PORT" HUGR_DRAIN_DEADLINE=5)
-# spec 055: the image's start on duckdb's own CLI, or the build's CLI with hugr_node linked in
+# spec 056: the image's start on duckdb's own CLI, or the build's CLI with hugr_node and httpfs linked in
 node_cmd=("$DUCKDB" -no-agent -c "PRAGMA hugr_node_run")
 [ -z "$NODE_CLI" ] || node_cmd=(sh "$ROOT/docker/hugr-node-start")
 port_open() { (exec 3<>"/dev/tcp/127.0.0.1/$FLIGHT_PORT") 2>/dev/null; }
@@ -411,9 +406,13 @@ wait_ready_or_exit "$TMP/node.log" || {
 }
 grep -q 'step 3 bootstrap document: ok' "$TMP/node.log" || fail "no bootstrap document"
 echo "ok: the node fetched the bootstrap document with the control plane's token from tresor"
-grep -q 'step 4 repository: ok' "$TMP/node.log" && grep -q 'step 5 policy catalog: ok' "$TMP/node.log" ||
-	fail "the repository or the catalog's extension did not take"
-echo "ok: the node trusted the repository by its discovery document and installed postgres_scanner from duckdb's core"
+! grep -q 'step 4 repository\|ensured from' "$TMP/node.log" && grep -q 'step 5 policy catalog: ok' "$TMP/node.log" ||
+	fail "the catalog's extension did not take from the set (or something was asked without an orchestrator)"
+grep -q 'script 40_store (after_sources) ran' "$TMP/node.log" || {
+	redact <"$TMP/node.log" >&2
+	fail "the node loaded an extension from outside the set"
+}
+echo "ok: the node installed postgres_scanner FROM platform, asking nobody, and every extension it loaded from a file is the set's, signed with the run's key (unsigned off)"
 grep -c 'step 5 policy catalog: ok' "$TMP/node.log" | grep -q '^[3-9]' || fail "the policy catalog did not attach"
 echo "ok: the node attached the policy catalog with the secret from tresor"
 grep -q 'step 6 profile: setting threads: ok' "$TMP/node.log" && grep -q 'step 6 profile: source e2e_src: ok' "$TMP/node.log" &&
@@ -506,6 +505,30 @@ script_sql "ACL ADMIN CLUSTER DROP SCRIPT 05_broken;"
 script_sql "ACL ADMIN CLUSTER DROP SCRIPT 25_retry;" # the later nodes boot with nothing pending
 echo "ok: a script whose ON ERROR is FAIL NODE failed, and the node never served"
 
+# --- spec 056: without an orchestrator nothing is asked - a profile item the set lacks fails the start as missing -----
+# (written straight into the catalog: through a node, an install the set cannot hold is refused before any item)
+raw_item_sql() { # <sql>: plain SQL on the catalog's database, outside acl
+	printf "LOAD '%s';\nATTACH 'host=127.0.0.1 port=%s dbname=postgres user=postgres password=pg-e2e' AS pg (TYPE postgres);\n%s\n" \
+		"$PGEXT" "$PG_PORT" "$1" | "$DUCKDB" -no-agent -unsigned -bail -csv -noheader >"$TMP/raw.log" 2>&1 || {
+		redact <"$TMP/raw.log" >&2
+		fail "the catalog could not be written: $1"
+	}
+}
+bump="UPDATE pg.acl.meta SET \"value\" = CAST(CAST(\"value\" AS BIGINT) + 1 AS VARCHAR) WHERE \"key\" = 'config_version';"
+raw_item_sql "$bump INSERT INTO pg.acl.cluster_items VALUES ('', 'extension', 'mysql_scanner', '{\"version\": \"\", \"repository\": \"core\"}', 'hot', (SELECT CAST(\"value\" AS BIGINT) FROM pg.acl.meta WHERE \"key\" = 'config_version'), (SELECT coalesce(max(\"pos\"), 0) + 1 FROM pg.acl.cluster_items), '');"
+start_node "$TMP/missing.log"
+if wait_ready_or_exit "$TMP/missing.log"; then fail "a node whose profile names an extension the set lacks became ready"; fi
+status=0
+wait "$NODE_PID" || status=$?
+NODE_PID=""
+[ "$status" != 0 ] && grep -q 'bootstrap step "6 profile: extension mysql_scanner" failed' "$TMP/missing.log" &&
+	! grep -q 'ensured from' "$TMP/missing.log" && ! port_open || {
+	redact <"$TMP/missing.log" >&2
+	fail "a profile item the set lacks did not stop the bootstrap as missing (exit $status)"
+}
+raw_item_sql "$bump DELETE FROM pg.acl.cluster_items WHERE \"kind\" = 'extension' AND \"name\" = 'mysql_scanner';"
+echo "ok: without an orchestrator, a profile item the set lacks fails the start as missing - nothing asked, no port"
+
 # --- spec 010: the orchestrated entry - two nodes, one catalog, a fake orchestrator ---------------------------------------
 # the operator's SQL on the catalog, from outside any node (what an administrator's statement does through a node)
 operator_sql() { # <sql>...
@@ -529,20 +552,32 @@ operator_sql "ACL ADMIN CREATE RESOURCE GROUP e2e;" "ACL ADMIN CLUSTER SET memor
 printf 'orch-token-a' >"$TMP/orch-token-a"
 printf 'orch-token-b' >"$TMP/orch-token-b"
 cat >"$TMP/orch.py" <<'PY'
-import http.server, json, ssl, sys
-prefix, ts_host, issuer, cert, key, port, beats, overlay = sys.argv[1:9]
+import http.server, json, os, ssl, sys
+set_files, ts_host, issuer, cert, key, port, beats, overlay, ensures, duckdb = sys.argv[1:11]
 labels = {"Bearer orch-token-a": "hugr-node-e2e-a", "Bearer orch-token-b": "hugr-node-e2e-b"}
 class Handler(http.server.BaseHTTPRequestHandler):
-    def answer(self, status, body=b""):
+    def answer(self, status, body=b"", kind="application/json"):
         self.send_response(status); self.send_header("Content-Length", str(len(body)))
-        if body: self.send_header("Content-Type", "application/json")
+        if body: self.send_header("Content-Type", kind)
         self.end_headers(); self.wfile.write(body)
+    def words(self, status, text):   # a refusal: one sentence of text/plain (hugr-platform spec 021)
+        self.answer(status, text.encode(), "text/plain")
     def do_GET(self):
         label = labels.get(self.headers.get("Authorization"))
-        if self.path != "/v1/bootstrap" or not label: return self.answer(401)
+        if not label: return self.answer(401)
+        if self.path == "/v1/extensions/sources":   # spec 056: platform.extension_sources
+            return self.answer(200, json.dumps({"sources": [{"name": "core", "url": "https://extensions.duckdb.org",
+                "keys": "core", "auth": "", "auth_state": "public", "last_fetch": None}]}).encode())
+        if self.path == "/v1/extensions/store":     # spec 056: platform.extension_store, the set's files
+            entries = [{"name": f[:-len(".duckdb_extension")], "platform": os.path.basename(os.path.dirname(
+                os.path.dirname(os.path.dirname(set_files)))), "source": "core", "version": "", "footer_version": "",
+                "source_key": "", "sha256": "", "fetched_at": ""}
+                for f in sorted(os.listdir(set_files)) if f.endswith(".duckdb_extension")]
+            return self.answer(200, json.dumps({"set": "e2e", "duckdb": duckdb, "entries": entries}).encode())
+        if self.path != "/v1/bootstrap": return self.answer(404)
         doc = {"version": 2, "node_group": "e2e", "node_label": label,
                "tresor": {"host": ts_host, "identity": {"issuer": issuer, "client_id": "keynode", "scope": ""}},
-               "repository": {"name": "hugr", "prefix": prefix},
+               "extensions": {"repository": "platform", "sources": ["core"]},
                "catalog": {"secret": "hugr_policy_catalog", "schema": "acl"}, "heartbeat": {"interval_seconds": 2}}
         try:
             doc.update(json.load(open(overlay)))   # what a later part of the run answers instead
@@ -552,7 +587,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         label = labels.get(self.headers.get("Authorization"))
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-        if self.path != "/v1/heartbeat" or not label: return self.answer(401)
+        if not label: return self.answer(401)
+        if self.path == "/v1/extensions":   # spec 056: the store holds what this run assembled, from core alone
+            ask = json.loads(body)
+            with open(ensures, "a") as f: f.write(json.dumps(dict(ask, node=label)) + "\n")
+            if ask.get("source") != "core":
+                return self.words(403, "the platform does not trust the source %s" % ask.get("source"))
+            if not os.path.exists(os.path.join(set_files, ask.get("name", "") + ".duckdb_extension")):
+                return self.words(502, "%s could not be fetched in this run" % ask.get("name"))
+            return self.answer(200, json.dumps({"name": ask["name"], "source": "core", "version": ask.get("version", ""),
+                                                "set": "e2e", "next_start": False}).encode())
+        if self.path != "/v1/heartbeat": return self.answer(404)
         beat = json.loads(body)
         if beat.get("node_id") != label: return self.answer(409)   # a node speaks only for itself
         with open(beats, "a") as f: f.write(json.dumps(beat) + "\n")
@@ -568,8 +613,8 @@ ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(cert, key)
 server.socket = ctx.wrap_socket(server.socket, server_side=True)
 server.serve_forever()
 PY
-python3 "$TMP/orch.py" "$PREFIX" "$TS_HOST" "$ISSUER" "$TMP/tls.crt" "$TMP/tls.key" "$ORCH_PORT" "$TMP/beats.jsonl" \
-	"$TMP/doc-overlay.json" &
+python3 "$TMP/orch.py" "$SET_FILES" "$TS_HOST" "$ISSUER" "$TMP/tls.crt" "$TMP/tls.key" "$ORCH_PORT" "$TMP/beats.jsonl" \
+	"$TMP/doc-overlay.json" "$TMP/ensures.jsonl" "$ddb_version" &
 ORCH_PID=$!
 for _ in $(seq 50); do curl -s -o /dev/null --cacert "$TMP/ca.pem" "https://127.0.0.1:$ORCH_PORT/" && break; sleep 0.1; done
 
@@ -578,7 +623,8 @@ start_orchestrated_node() { # <a|b> <flight port> <log>
 	local env_vars=(HUGR_ORCHESTRATOR="https://127.0.0.1:$ORCH_PORT" HUGR_ORCHESTRATOR_TOKEN_FILE="$TMP/orch-token-$1"
 		HUGR_TRESOR_INSECURE_HTTP=1 HUGR_IDENTITY_PRIVATE_KEY_FILE="$TMP/node-key.pem" HUGR_CA_FILE="$TMP/ca-bundle.pem"
 		HUGR_FLIGHT="grpc://localhost:$2" HUGR_DRAIN_DEADLINE=5 HUGR_POD_MEMORY=4294967296 HUGR_POD_CPU=2
-		HUGR_TEMP_DIRECTORY="$TMP/spill-$1" HUGR_TEMP_SIZE=1GiB HUGR_BOOT_DIR="$TMP/boot")
+		HUGR_TEMP_DIRECTORY="$TMP/spill-$1" HUGR_TEMP_SIZE=1GiB HUGR_EXTENSIONS_DIR="$STORE/extensions"
+		HUGR_REPOSITORY_DIR="$STORE/repository")
 	if [ -z "$NODE_IMAGE" ]; then
 		env -i PATH="$NODE_PATH" HOME="$TMP/node-home-$1" "${env_vars[@]}" "${node_cmd[@]}" >"$3" 2>&1 &
 		eval "NODE_$(echo "$1" | tr a-z A-Z)_PID=$!"
@@ -628,12 +674,19 @@ for node in a b; do
 	}
 	grep -q 'step 2 bootstrap document: ok' "$TMP/node-$node.log" && grep -q 'step 3 tresor: ok' "$TMP/node-$node.log" ||
 		fail "node $node did not enter through the orchestrator"
+	# spec 056: the catalog's scanner, its type read from the secret, ensured from core before it is installed
+	grep -q 'step 5 policy catalog: ensured from core' "$TMP/node-$node.log" &&
+		grep -q "\"name\": \"postgres_scanner\", \"source\": \"core\", \"version\": \"\", \"update\": false.*\"node\": \"hugr-node-e2e-$node\"" \
+			"$TMP/ensures.jsonl" || {
+		cat "$TMP/ensures.jsonl" >&2 || true
+		fail "node $node did not ask the orchestrator to ensure the catalog's scanner from core"
+	}
 	[ "$(grep -c 'step 6 engine: ok' "$TMP/node-$node.log")" = 3 ] || fail "node $node did not size its engine from the pod"
 	grep -q "step 6 profile: memory_limit cut to the pod's ceiling" "$TMP/node-$node.log" &&
 		grep -q "step 6 profile: threads cut to the pod's ceiling" "$TMP/node-$node.log" ||
 		fail "node $node did not cut the profile's memory_limit and threads to the pod"
 done
-echo "ok: both nodes entered through the orchestrator, took tresor's identity and the catalog's type from it, and serve"
+echo "ok: both nodes entered through the orchestrator, took tresor's identity and the catalog's type from it, had the orchestrator ensure its scanner from core, and serve"
 echo "ok: the engine follows the pod - three defaults set, a memory_limit and threads above the pod cut"
 
 has_beat() { [ -n "$(beat "$1" 'b["config"]["applied"]')" ]; }
@@ -950,6 +1003,33 @@ if [ -n "$LAZY_ADBC" ]; then
 	echo "ok: a lazy source - node b's bootstrap skips it, node a attaches it for a policy write and a read, detaches it idle, a read attaches it again"
 else
 	echo "note: python's adbc_driver_flightsql is not installed - the lazy source is not checked"
+fi
+
+# spec 056: the cluster rules over Flight, on node a - the source named, one of the platform's; the orchestrator asked
+# before any item; its refusal in its words; the store's views read from it
+if [ -n "$LAZY_ADBC" ]; then
+	asked_before="$(wc -l <"$TMP/ensures.jsonl")"
+	got="$(admin_sql "$FLIGHT_A_PORT" "CLUSTER INSTALL EXTENSION postgres_scanner" \
+		"CLUSTER INSTALL EXTENSION postgres_scanner FROM kista")"
+	[[ "$got" == *"name the source with FROM <source>"* && "$got" == *'"kista" is not one of the platform'"'"'s extension sources (core)'* ]] ||
+		fail "an install without FROM, or from a source the platform does not list, was not refused: $got"
+	[ "$(wc -l <"$TMP/ensures.jsonl")" = "$asked_before" ] || fail "a refused source still asked the orchestrator"
+	got="$(admin_sql "$FLIGHT_A_PORT" "CLUSTER INSTALL EXTENSION mysql_scanner FROM core" \
+		"SELECT count(*) FROM platform.cluster_items WHERE name = 'mysql_scanner'")"
+	[[ "$got" == *'the orchestrator refused extension "mysql_scanner" from "core" (502): mysql_scanner could not be fetched in this run'* && "$got" == *$'\n0' ]] ||
+		fail "the orchestrator's refusal did not come back in its words, or an item was written: $got"
+	# the answer (ok, message, version, class, applied_here): applied here - installed and loaded FROM platform
+	got="$(admin_sql "$FLIGHT_A_PORT" "CLUSTER INSTALL EXTENSION postgres_scanner FROM core" \
+		"SELECT spec['repository'] FROM platform.cluster_items WHERE name = 'postgres_scanner'")"
+	[[ "$got" != *ERROR* && "$got" == *"|hot|True"* && "$got" == *$'\ncore' ]] ||
+		fail "an install the orchestrator ensured was not written with its source and applied FROM platform: $got"
+	tail -1 "$TMP/ensures.jsonl" | grep -q '"name": "postgres_scanner", "source": "core", "version": "", "update": false.*"node": "hugr-node-e2e-a"' ||
+		fail "the install did not ask the orchestrator: $(tail -1 "$TMP/ensures.jsonl")"
+	got="$(admin_sql "$FLIGHT_A_PORT" "SELECT name || ' ' || keys || ' ' || auth_state FROM platform.extension_sources" \
+		"SELECT name || ' ' || source FROM platform.extension_store WHERE name = 'postgres_scanner'")"
+	[ "$got" = $'core core public\npostgres_scanner core' ] || fail "the store's views did not read the orchestrator: $got"
+	admin_sql "$FLIGHT_A_PORT" "CLUSTER REMOVE EXTENSION postgres_scanner" >/dev/null
+	echo "ok: an install names its source, one of the platform's; the orchestrator's refusal comes back in its words with no item; an install it ensures is written and loaded FROM platform; the store's views read it"
 fi
 
 for node in a b; do

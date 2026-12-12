@@ -112,12 +112,12 @@ jobs:
           manifest="dist/${{ matrix.platform }}/manifest.json"
           duckdb_version="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["duckdb_version"])' "$manifest")"
           # spec 055: duckdb's own CLI at the release's duckdb version (the Dockerfile checks its digest) and the start
-          # script; hugr_node comes from the node's boot repository, never from the image
+          # script; hugr_node comes from the node's extension set (spec 056), never from the image
           docker build -f docker/Dockerfile -t "hugr-node:${{ matrix.arch }}" \
             --build-arg VERSION="${GITHUB_REF_NAME}" --build-arg REVISION="${GITHUB_SHA}" \
             --build-arg DUCKDB_VERSION="$duckdb_version" docker
 
-      # --- the gate: amd64 bootstraps the image itself, against a repository seeded with this release's extensions ---
+      # --- the gate: amd64 bootstraps the image itself, on a set holding this release's extensions ---------------
       - name: tresor-server (its main)
         if: matrix.arch == 'amd64'
         uses: actions/checkout@v7
@@ -138,20 +138,24 @@ jobs:
           NODE_IMAGE="hugr-node:amd64" ASSETS_DIR="dist/${{ matrix.platform }}" TRESOR_SERVER_DIR=_tresor-server \
             test/e2e/bootstrap/run.sh 2>&1 | tee e2e.log
           grep -q '^PASS: a node bootstraps itself' e2e.log
-          grep -q '^  published hugr_node' e2e.log
+          grep -q '^  set: hugr_node ' e2e.log
 
-      # spec 055: the image's duckdb loads this release's hugr_node and duckdb's httpfs from a boot repository, with
-      # unsigned extensions off (a key made for the check signs them)
+      # spec 056: the image's duckdb loads this release's hugr_node and duckdb's httpfs FROM platform out of a set
+      # (read-only) and its discovery folder, with unsigned extensions off (a key made for the check signs them). The
+      # build's CLI installs into the set; the image reads both at the paths they were assembled at
       - name: The image answers
         if: matrix.arch == 'arm64'
         run: |
-          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out boot-key.pem 2>/dev/null
-          python3 scripts/boot_repository.py boot "boot-key.pem" "dist/${{ matrix.platform }}/hugr_node.duckdb_extension" --httpfs
-          rm boot-key.pem && chmod -R a+rX boot
-          got="$(docker run --rm -v "$PWD/boot:/var/lib/hugr-node/boot:ro" --entrypoint duckdb "hugr-node:${{ matrix.arch }}" \
-            -noheader -csv -c "SET allow_extension_repositories = 'allowed';
-                CREATE EXTENSION REPOSITORY boot WITH PREFIX '/var/lib/hugr-node/boot';
-                INSTALL httpfs FROM boot; LOAD httpfs FROM boot; INSTALL hugr_node FROM boot; LOAD hugr_node FROM boot;
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out store-key.pem 2>/dev/null
+          python3 scripts/extension_store.py "$PWD/store" store-key.pem \
+            "dist/${{ matrix.platform }}/hugr_node.duckdb_extension" --httpfs --duckdb build/release/duckdb
+          rm store-key.pem && chmod -R a+rX store && chmod -R a-w store/extensions
+          got="$(docker run --rm -v "$PWD/store:$PWD/store:ro" --entrypoint duckdb "hugr-node:${{ matrix.arch }}" \
+            -noheader -csv -c "SET extension_directories = ['$PWD/store/extensions'];
+                SET allow_extension_repositories = 'allowed';
+                CREATE EXTENSION REPOSITORY platform WITH PREFIX '$PWD/store/repository';
+                INSTALL httpfs FROM platform; LOAD httpfs FROM platform;
+                INSTALL hugr_node FROM platform; LOAD hugr_node FROM platform;
                 SELECT string_agg(extension_name, ',' ORDER BY extension_name) FROM duckdb_extensions()
                 WHERE loaded AND extension_name IN ('hugr_node', 'httpfs')")"
           echo "loaded: $got"
@@ -221,7 +225,7 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "hugr-node $GITHUB_REF_NAME" \
             --notes "The image: \`$IMAGE:$GITHUB_REF_NAME\` (${{ steps.image.outputs.digest }}).
-          Each archive holds one platform's node CLI and the extensions a profile installs from a repository
-          (hugr_node - unsigned: a repository signs them at intake), with
-          manifest.json and SHA256SUMS. Seed a dev repository with scripts/publish_to_kista.sh." \
+          Each archive holds one platform's node CLI and the hugr_node loadable - unsigned: the platform's
+          store re-signs it (scripts/extension_store.py assembles a set without the platform), with
+          manifest.json and SHA256SUMS." \
             out/*.tar.gz out/SHA256SUMS
