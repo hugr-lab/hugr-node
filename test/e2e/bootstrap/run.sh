@@ -1046,6 +1046,23 @@ if [ -n "$LAZY_ADBC" ]; then
 	[ "$got" = "2026-01-01 09:00:00+09" ] || fail "a client's SET of its own session settings on a locked node: $got"
 	echo "ok: on a locked node a client SETs its session's TimeZone and correlation id"
 fi
+# spec 061: the lock leaves operator_memory_limit to SQL that runs as the node - a session script sets it on a client's
+# session, and the client itself cannot (acl refuses it: not a setting of the client's). The script checks the value
+# itself (it runs as the node; a principal is granted no current_setting): a refused SET or another value fails the
+# script, and FAIL SESSION refuses the client's session
+if [ -n "$LAZY_ADBC" ]; then
+	script="SET operator_memory_limit = ''256MiB''; SELECT CASE WHEN current_setting(''operator_memory_limit'') = ''256.0 MiB'' THEN 1 ELSE error(''the cap is not set'') END"
+	got="$(admin_sql "$FLIGHT_A_PORT" "ALTER ROLE platform_admin SET SESSION SCRIPT '$script' ON ERROR FAIL SESSION")"
+	[[ "$got" != *ERROR* ]] || fail "the session script that sets operator_memory_limit was not written: $got"
+	got="$(FLIGHT_SESSION=1 admin_sql "$FLIGHT_A_PORT" "SELECT 61")"
+	[ "$got" = "61" ] || fail "a session script's operator_memory_limit on a locked node: $got"
+	got="$(FLIGHT_SESSION=1 admin_sql "$FLIGHT_A_PORT" "SET operator_memory_limit = '1GB'")"
+	[[ "$got" == *ERROR* && "$got" == *"is not permitted under ACL"* ]] ||
+		fail "a client set operator_memory_limit on its own session: $got"
+	got="$(admin_sql "$FLIGHT_A_PORT" "ALTER ROLE platform_admin DROP SESSION SCRIPT")"
+	[[ "$got" != *ERROR* ]] || fail "the session script was not dropped: $got"
+	echo "ok: on a locked node a session script sets operator_memory_limit, and the client cannot"
+fi
 start_orchestrated_node b "$FLIGHT_B_PORT" "$TMP/node-b-first.log"
 grep_ready() { grep -q 'hugr_node: ready' "$TMP/node-b-first.log"; }
 wait_for 90 grep_ready || {
