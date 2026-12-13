@@ -203,6 +203,7 @@ hugr-platform's operator).
 | `HUGR_ORCHESTRATOR_TOKEN_FILE` | a projected service-account token with the audience `hugr-platform`: the entry, the heartbeat and the policy notices |
 | `HUGR_IDENTITY_ASSERTION_FILE` | a second projected token, with the IdP's federation audience: the login to tresor |
 | `HUGR_POD_MEMORY`, `HUGR_POD_CPU` | the container's memory limit and CPU request, through the Downward API (`limits.memory`, `requests.cpu`, divisor 1) |
+| `HUGR_POD_THREADS` | optional (spec 060): the size's thread count, 1 to 1024 - the engine's threads apart from its cores; without it the CPU decides |
 | `HUGR_TEMP_DIRECTORY`, `HUGR_TEMP_SIZE` | the spill volume's mount and its size (bytes, `600GiB` or `600Gi`) |
 
 `HUGR_TRESOR`, `HUGR_IDENTITY_ISSUER`, `HUGR_IDENTITY_CLIENT_ID`, `HUGR_IDENTITY_SCOPE` and `HUGR_CONTROL_PLANE` are
@@ -244,11 +245,13 @@ refused then: the orchestrator's document names them. `HUGR_POD_*` and `HUGR_TEM
   - `platform_admin` holds `passthrough`: it hands out administration and has `ACL NATIVE`, the break-glass door. Give
     the administrators' claim value to few.
 - **The engine follows the pod.**
-  - The defaults: `memory_limit` at 80% of the pod's memory, `threads` at its CPU, `max_temp_directory_size` at 90%
-    of the spill volume.
-  - A profile item for one of them wins, but is cut to a ceiling: 90% of the memory, the CPU, 90% of the volume. A
-    value that is no amount (`-1`, `none`, `95%`) is cut to the ceiling too.
+  - The defaults: `memory_limit` at 80% of the pod's memory, `threads` at `HUGR_POD_THREADS` or else its CPU,
+    `max_temp_directory_size` at 90% of the spill volume.
+  - A profile item for one of them wins, but is cut to a ceiling: 90% of the memory, the same threads, 90% of the
+    volume. A value that is no amount (`-1`, `none`, `95%`) is cut to the ceiling too.
   - This keeps a node from being OOM-killed, or evicted because its spill filled the node's disk.
+  - Threads are not cores (spec 060). A node mostly waits on its sources, so a size may give it more threads than its
+    CPU request, for example four on a quarter of a core. Its memory is still bounded by `memory_limit`.
 - **The tick.** Every heartbeat interval, and every 15 s without an orchestrator, the node:
   - applies the profile's hot items it does not have yet: a new source, a new extension;
   - detaches a source it took from the profile that the profile no longer has;

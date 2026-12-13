@@ -44,7 +44,8 @@ struct AgentEnvironment {
 	//! and the node's identity come from it - set in the environment as well, they are refused (one source per value)
 	string orchestrator;
 	string orchestrator_token_file;
-	//! spec 010: the container, through the Downward API (HUGR_POD_MEMORY, HUGR_POD_CPU) and the spill volume
+	//! spec 010: the container, through the Downward API (HUGR_POD_MEMORY, HUGR_POD_CPU), the size's HUGR_POD_THREADS
+	//! (spec 060) and the spill volume
 	//! (HUGR_TEMP_DIRECTORY, HUGR_TEMP_SIZE)
 	PodResources pod;
 	//! spec 056: the extension set (the node's one extension directory, read-only) and the discovery folder whose

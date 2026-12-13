@@ -1,6 +1,6 @@
 # Spec 060: a node's thread count is its own, not its CPU's
 
-- **Status**: accepted (2026-12-13)
+- **Status**: implemented (accepted 2026-12-13)
 - **Date**: 2026-12-13
 
 ## Summary
@@ -34,6 +34,21 @@ The owner, 2026-12-13, on the load test's nodes at one thread: "нужно ув�
   - `HUGR_POD_CPU`'s check against the machine's cores;
   - the memory and spill defaults and ceilings;
   - a node without the variable.
+
+## As built
+
+- **Parsing.** `ParseThreads` (src/hugr_node_agent.cpp) reads the variable from the process environment and from the
+  JSON environment of the plan functions. It accepts only digits, 1..1024; `0`, `1025`, `four`, `1.5` and `-2` stop
+  the node with "HUGR_POD_THREADS is a whole number of threads from 1 to 1024".
+- **The engine.** `PodThreads(pod)` (hugr_node_engine.hpp) is the one rule, used by `EngineDefaults` and
+  `EngineCeiling(THREADS)`. Without a CPU, a thread count alone still sets the threads.
+- **Tests:**
+  - test/cpp/test_hugr_node_engine.cpp: four threads on one core, a profile item of 3 kept and of 100 cut to 4, a
+    thread count below the CPU, and the CPU alone as before;
+  - test/sql/agent/hugr_node_bootstrap.test: step 6's `threads` from the variable and from the CPU, the bad values, and
+    the profile's ceiling at the size's count;
+  - test/e2e/bootstrap/run.sh: node b starts with `HUGR_POD_CPU=1 HUGR_POD_THREADS=4`. The profile's `threads = 3`
+    is kept there and cut on node a (2 cores), and b's heartbeat reports one setting cut (memory), not two.
 
 ## Security
 

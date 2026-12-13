@@ -21,7 +21,7 @@
 #   8. both enter through the orchestrator, log in to tresor with the document's identity, take the catalog's type from
 #      its secret, ask the orchestrator to ensure its scanner from core before installing it, and serve;
 #   9. the engine's defaults follow HUGR_POD_*, and a profile memory_limit and threads above the pod are cut - drift,
-#      not pending;
+#      not pending; node b's size gives it four threads on one core (HUGR_POD_THREADS, spec 060), so its threads stay;
 #  10. a hot ATTACH written on the catalog is in effect on both within a tick, reported applied at the new version;
 #      re-pointed to the same type it is pending a drain on both, and dropped it is detached by both;
 #  11. a hot item failing on a node (a file the other holds) is listed there with its error's class, its version not
@@ -677,9 +677,12 @@ for _ in $(seq 50); do curl -s -o /dev/null --cacert "$TMP/ca.pem" "https://127.
 
 start_orchestrated_node() { # <a|b> <flight port> <log>
 	mkdir -p "$TMP/node-home-$1" "$TMP/spill-$1"
+	# spec 060: node b's size gives it four threads on one core - a's runs its two cores' threads
+	local pod=(HUGR_POD_CPU=2)
+	[ "$1" != b ] || pod=(HUGR_POD_CPU=1 HUGR_POD_THREADS=4)
 	local env_vars=(HUGR_ORCHESTRATOR="https://127.0.0.1:$ORCH_PORT" HUGR_ORCHESTRATOR_TOKEN_FILE="$TMP/orch-token-$1"
 		HUGR_TRESOR_INSECURE_HTTP=1 HUGR_IDENTITY_PRIVATE_KEY_FILE="$TMP/node-key.pem" HUGR_CA_FILE="$TMP/ca-bundle.pem"
-		HUGR_FLIGHT="grpc://localhost:$2" HUGR_DRAIN_DEADLINE=5 HUGR_POD_MEMORY=4294967296 HUGR_POD_CPU=2
+		HUGR_FLIGHT="grpc://localhost:$2" HUGR_DRAIN_DEADLINE=5 HUGR_POD_MEMORY=4294967296 "${pod[@]}"
 		HUGR_TEMP_DIRECTORY="$TMP/spill-$1" HUGR_TEMP_SIZE=1GiB HUGR_EXTENSIONS_DIR="$STORE/extensions"
 		HUGR_REPOSITORY_DIR="$STORE/repository")
 	if [ -z "$NODE_IMAGE" ]; then
@@ -739,12 +742,18 @@ for node in a b; do
 		fail "node $node did not ask the orchestrator to ensure the catalog's scanner from core"
 	}
 	[ "$(grep -c 'step 6 engine: ok' "$TMP/node-$node.log")" = 3 ] || fail "node $node did not size its engine from the pod"
-	grep -q "step 6 profile: memory_limit cut to the pod's ceiling" "$TMP/node-$node.log" &&
+	grep -q "step 6 profile: memory_limit cut to the pod's ceiling" "$TMP/node-$node.log" ||
+		fail "node $node did not cut the profile's memory_limit to the pod"
+	# the profile's threads (3): above a's two cores, cut; under b's size's four threads, kept on its one core
+	if [ "$node" = a ]; then
 		grep -q "step 6 profile: threads cut to the pod's ceiling" "$TMP/node-$node.log" ||
-		fail "node $node did not cut the profile's memory_limit and threads to the pod"
+			fail "node a did not cut the profile's threads to its CPU"
+	elif grep -q "step 6 profile: threads cut to the pod's ceiling" "$TMP/node-$node.log"; then
+		fail "node b cut the profile's threads to its one core, not to its size's four threads (HUGR_POD_THREADS)"
+	fi
 done
 echo "ok: both nodes entered through the orchestrator, took tresor's identity and the catalog's type from it, had the orchestrator ensure its scanner from core, and serve"
-echo "ok: the engine follows the pod - three defaults set, a memory_limit and threads above the pod cut"
+echo "ok: the engine follows the pod - three defaults set, a memory_limit above the pod cut; the profile's threads cut to a's CPU, kept under b's size's thread count (spec 060)"
 
 has_beat() { [ -n "$(beat "$1" 'b["config"]["applied"]')" ]; }
 for label in hugr-node-e2e-a hugr-node-e2e-b; do
@@ -752,9 +761,12 @@ for label in hugr-node-e2e-a hugr-node-e2e-b; do
 	[ "$(beat "$label" 'b["load"]["label"]')" = "$label" ] || fail "$label's load report does not carry its label"
 	[ "$(beat "$label" '[p["name"] for p in b["config"]["pending"]]')" = "[]" ] ||
 		fail "$label reports pending items at start: $(beat "$label" 'b["config"]["pending"]')"
-	# the profile's memory_limit (500GB) and threads (3) are both above this pod (4 GiB, 2 cores)
-	[ "$(beat "$label" 'b["drift"].get("cut", 0)')" = 2 ] ||
-		fail "$label does not report its memory_limit and threads cut to the pod: $(beat "$label" 'b["drift"]')"
+	# the profile's memory_limit (500GB) is above both pods (4 GiB); its threads (3) above a's 2 cores, under b's size's
+	# 4 threads (spec 060)
+	cuts=2
+	[ "$label" != hugr-node-e2e-b ] || cuts=1
+	[ "$(beat "$label" 'b["drift"].get("cut", 0)')" = "$cuts" ] ||
+		fail "$label does not report $cuts setting(s) cut to the pod: $(beat "$label" 'b["drift"]')"
 done
 echo "ok: each heartbeat names its node by the document's label, the load report carries it, nothing is pending, the cut is drift"
 

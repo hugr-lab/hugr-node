@@ -166,6 +166,18 @@ uint64_t ParseCores(const string &value, const char *name) {
 	return parsed;
 }
 
+//! spec 060: the size's thread count (threads are not cores) - a whole number 1..1024; '' = 0 (the CPU decides)
+uint64_t ParseThreads(const string &value, const char *name) {
+	if (value.empty()) {
+		return 0;
+	}
+	auto parsed = AllDigits(value) && value.size() < 5 ? std::strtoull(value.c_str(), nullptr, 10) : 0;
+	if (parsed == 0 || parsed > 1024) {
+		throw InvalidInputException("hugr_node: %s is a whole number of threads from 1 to 1024", name);
+	}
+	return parsed;
+}
+
 //! spec 010: what a profile item asks of an engine quantity - anything that is not a finite amount (unlimited, a
 //! percentage, '1e3' threads, a typo) asks for everything, so the pod's ceiling cuts it: the ceiling fails closed
 uint64_t RequestedAmount(EngineQuantity quantity, const string &value) {
@@ -372,6 +384,7 @@ AgentEnvironment AgentEnvironment::FromProcess() {
 	env.orchestrator_token_file = EnvOr("HUGR_ORCHESTRATOR_TOKEN_FILE");
 	env.pod.memory = ParseBytes(EnvOr("HUGR_POD_MEMORY"), "HUGR_POD_MEMORY");
 	env.pod.cpu = ParseCores(EnvOr("HUGR_POD_CPU"), "HUGR_POD_CPU");
+	env.pod.threads = ParseThreads(EnvOr("HUGR_POD_THREADS"), "HUGR_POD_THREADS");
 	env.pod.temp_size = ParseBytes(EnvOr("HUGR_TEMP_SIZE"), "HUGR_TEMP_SIZE");
 	env.pod.temp_directory = EnvOr("HUGR_TEMP_DIRECTORY");
 	env.extensions_dir = TrimSlash(EnvOr("HUGR_EXTENSIONS_DIR", env.extensions_dir));
@@ -410,6 +423,7 @@ AgentEnvironment AgentEnvironment::FromJson(const string &json) {
 	env.orchestrator_token_file = StrField(root, "HUGR_ORCHESTRATOR_TOKEN_FILE");
 	env.pod.memory = ParseBytes(StrField(root, "HUGR_POD_MEMORY"), "HUGR_POD_MEMORY");
 	env.pod.cpu = ParseCores(StrField(root, "HUGR_POD_CPU"), "HUGR_POD_CPU");
+	env.pod.threads = ParseThreads(StrField(root, "HUGR_POD_THREADS"), "HUGR_POD_THREADS");
 	env.pod.temp_size = ParseBytes(StrField(root, "HUGR_TEMP_SIZE"), "HUGR_TEMP_SIZE");
 	env.pod.temp_directory = StrField(root, "HUGR_TEMP_DIRECTORY");
 	auto extensions_dir = TrimSlash(StrField(root, "HUGR_EXTENSIONS_DIR"));

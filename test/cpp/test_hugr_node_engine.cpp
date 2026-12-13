@@ -63,5 +63,34 @@ int main(int argc, char *argv[]) {
 			Check(EngineValueOf(EngineQuantity::MEMORY, 90 * GIB) == "92160MiB", "a size is written in MiB");
 			Check(EngineValueOf(EngineQuantity::THREADS, 8) == "8", "a thread count as is");
 		});
+
+		Scenario("spec 060: the size's thread count is the engine's, apart from its CPU", [&] {
+			PodResources pod;
+			pod.cpu = 1;
+			pod.threads = 4;
+			auto defaults = EngineDefaults(pod);
+			Check(defaults.size() == 1 && defaults[0].name == "threads" && defaults[0].value == "4",
+			      "one core, four threads: the default is the size's four");
+			Check(EngineCeiling(EngineQuantity::THREADS, pod) == 4, "...and so is the ceiling, above the CPU");
+			bool cut = false;
+			Check(ClampToCeiling(3, EngineCeiling(EngineQuantity::THREADS, pod), cut) == 3 && !cut,
+			      "a profile item of 3 on one core is kept");
+			Check(ClampToCeiling(100, EngineCeiling(EngineQuantity::THREADS, pod), cut) == 4 && cut,
+			      "...one of 100 is cut to the size's 4");
+			PodResources threads_only;
+			threads_only.threads = 8;
+			Check(EngineDefaults(threads_only).size() == 1 && EngineDefaults(threads_only)[0].value == "8",
+			      "a thread count without a CPU still sets the threads");
+			PodResources cpu_only;
+			cpu_only.cpu = 2;
+			Check(EngineDefaults(cpu_only)[0].value == "2" && EngineCeiling(EngineQuantity::THREADS, cpu_only) == 2,
+			      "without one, the CPU decides as before");
+			PodResources fewer;
+			fewer.cpu = 8;
+			fewer.threads = 2;
+			Check(EngineDefaults(fewer)[0].value == "2" && EngineCeiling(EngineQuantity::THREADS, fewer) == 2,
+			      "a thread count below the CPU is the size's too");
+			Check(PodThreads(PodResources {}) == 0, "a pod that says neither has no threads of its own");
+		});
 	});
 }
