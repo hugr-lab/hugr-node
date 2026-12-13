@@ -92,7 +92,10 @@ const case_insensitive_set_t HARDENING_SETTINGS = {
     "temp_directory",
     // spec 010 review: the bearer path - which HTTP client carries the node's tokens (httplib verifies by its own
     // setting) and whether its log shows an Authorization header as written
-    "httpfs_client_implementation", "redact_http_logs"};
+    "httpfs_client_implementation", "redact_http_logs",
+    // spec 057: whether acl polls the store or is told of every write is the bootstrap's, from HUGR_ORCHESTRATOR - a
+    // profile item turning notices on where nobody relays them would leave a node on its old grants
+    "acl_policy_notices"};
 
 //! Where the cluster's telemetry goes (spec 005): one destination for the whole cluster (the owner, 2026-10-14) - a
 //! profile item of the cluster's scope, never of a group's

@@ -21,6 +21,7 @@
 #include "acl_session_state.hpp"
 #include "hugr_node_extension.hpp"
 #include "hugr_node_extensions.hpp"
+#include "hugr_node_notices.hpp"
 #include "hugr_node_tick.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -739,6 +740,11 @@ vector<PlanStep> HardeningSteps(const AgentEnvironment &env) {
 	// bearer holding `observe` (acl_observe_unauthenticated stays off, and the lock keeps it so); the console reads a
 	// node's report there, which opens no session, so looking at a node never moves its idle_since
 	add("SET GLOBAL acl_metrics_endpoint = true");
+	// spec 057: with an orchestrator the platform tells the node of every policy write (PolicyNoticeRelay), so acl
+	// reads the store only when told; a standalone node has nobody to tell it and keeps acl's poll
+	if (env.Orchestrated()) {
+		add("SET GLOBAL acl_policy_notices = true");
+	}
 	if (!env.ca_file.empty()) {
 		add("SET GLOBAL ca_cert_file = " + Quoted(env.ca_file));
 	}
@@ -2106,6 +2112,31 @@ string RunPragma(ClientContext &context, const FunctionParameters &parameters) {
 		};
 	}
 	SetPlatformExtensions(db, platform);
+	// spec 057: with an orchestrator the node tells it its policy writes and hears the others'. The hook from here on,
+	// so the first policy (step 5) is reported too; the threads start when the node is about to serve
+	unique_ptr<PolicyNoticeRelay> notices;
+	if (env.Orchestrated()) {
+		PolicyNoticeRelay::Options options;
+		options.transport = platform.orchestrator;
+		auto notified_store = store;
+		options.notice = [notified_store](int64_t policy_version) {
+			notified_store->PolicyNotice(policy_version);
+		};
+		auto instance = &db; // the threads end before this function returns
+		options.interval_ms = [instance]() {
+			Value value;
+			if (instance->TryGetCurrentSetting("acl_version_check_interval", value) && !value.IsNull()) {
+				return value.GetValue<int64_t>();
+			}
+			return int64_t(1000);
+		};
+		options.log = [](const string &line) {
+			Log(line);
+		};
+		notices = make_uniq<PolicyNoticeRelay>(std::move(options));
+		// set while no statement runs (nothing serves yet), and never again: a write after Stop notes into nobody
+		store->node_traits.policy_written = notices->Hook();
+	}
 	if (document.catalog_type.empty()) {
 		// version 2: the document's list first (what the secret's type needs may be in it), then the type
 		InstallCatalogExtensions(db, env, platform, document);
@@ -2258,6 +2289,11 @@ string RunPragma(ClientContext &context, const FunctionParameters &parameters) {
 	RunStep(db, "8 serve", "SELECT acl_cluster_applied(" + std::to_string(version) + ")");
 	tick.applied = version;
 
+	// spec 057: the relay before the doors - the version step 5's first policy made is reported now, and the first
+	// poll answers the platform's current notice (a write since step 5 read the store is read again)
+	if (notices) {
+		notices->Start();
+	}
 	// the doors open last: a TCP probe on the Flight port is the readiness probe
 	g_stop_signal.store(0);
 	auto previous_term = std::signal(SIGTERM, HugrNodeOnSignal);
@@ -2283,6 +2319,10 @@ string RunPragma(ClientContext &context, const FunctionParameters &parameters) {
 	}
 	auto signal_number = g_stop_signal.load();
 	auto left = Stop(db, env);
+	if (notices) {
+		// after the doors: the sessions draining until then were still told of the platform's writes
+		notices->Stop();
+	}
 	std::signal(SIGTERM, previous_term);
 	std::signal(SIGINT, previous_int);
 	return "SELECT " + Quoted(signal_number == SIGINT ? "SIGINT" : "SIGTERM") + " AS reason, " + std::to_string(left) +

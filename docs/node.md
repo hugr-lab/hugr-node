@@ -165,7 +165,9 @@ tresor whose SCOPE is the control plane's URL. The control plane answers with po
    while persistent secrets go to the secrets service (native users, `CREATE SECRET … IN`). tresor's requests
    go through duckdb's HTTP client, so they trust `HUGR_CA_FILE`. The load report is served
    (`acl_metrics_endpoint`): the Flight Handshake `node-load` and the quack listener's `/metrics` answer only a bearer
-   whose roles hold `observe`. The console reads a node's report there, and that opens no session.
+   whose roles hold `observe`. The console reads a node's report there, and that opens no session. With an
+   orchestrator, acl reads the policy catalog only when it is told of a write (`acl_policy_notices`, see
+   [Policy writes](#policy-writes)); a node without one keeps acl's poll.
 2. **tresor.** It logs in with the node's identity and attaches the service, acting for sessions.
 3. **The bootstrap document** from the control plane.
 5. **The policy catalog.** The node installs and loads the catalog's extensions `FROM platform` (with an orchestrator,
@@ -187,7 +189,7 @@ hugr-platform's operator).
 | variable | what |
 | --- | --- |
 | `HUGR_ORCHESTRATOR` | the operator's https base URL (no userinfo) |
-| `HUGR_ORCHESTRATOR_TOKEN_FILE` | a projected service-account token with the audience `hugr-platform`: the entry and the heartbeat |
+| `HUGR_ORCHESTRATOR_TOKEN_FILE` | a projected service-account token with the audience `hugr-platform`: the entry, the heartbeat and the policy notices |
 | `HUGR_IDENTITY_ASSERTION_FILE` | a second projected token, with the IdP's federation audience: the login to tresor |
 | `HUGR_POD_MEMORY`, `HUGR_POD_CPU` | the container's memory limit and CPU request, through the Downward API (`limits.memory`, `requests.cpu`, divisor 1) |
 | `HUGR_TEMP_DIRECTORY`, `HUGR_TEMP_SIZE` | the spill volume's mount and its size (bytes, `600GiB` or `600Gi`) |
@@ -246,14 +248,39 @@ refused then: the orchestrator's document names them. `HUGR_POD_*` and `HUGR_TEM
 
   A source attached by hand (`ACL NATIVE`) is never detached: it shows as drift.
 
+### Policy writes
+
+A node learns of another node's policy write from the orchestrator (spec 057; hugr-platform spec 023), not by reading
+the catalog every second. A notice is a version, nothing else: acl reads what changed from the catalog's log and drops
+only that (duckdb-acl spec 213).
+
+- **This node's writes.** When a write commits, acl hands the agent the version it made, and the agent reports it:
+  `POST <HUGR_ORCHESTRATOR>/v1/policy-written` with `{"version": N}` and the first token. The write never waits for
+  the report: versions made while a report is on its way go in the next one, and a report the orchestrator does not
+  take is sent again, with the newest version, after a backoff (1 s, doubling, at most 10 s).
+- **The others' writes.** The agent keeps a long poll open: `GET <HUGR_ORCHESTRATOR>/v1/policy-notices?after=<seq>`.
+  Each notice goes to acl, and the node's next statement reads the catalog - at most once per
+  `acl_version_check_interval` (1 s), so the writes told within it apply together.
+- **A notice that was lost.** A poll that the orchestrator held with no notice (its 25 s) still tells acl that
+  something may have changed, so the next statement reads the catalog's version. A write whose notice never arrived
+  (its node stopped before reporting it) is read within that hold, not at the next write somewhere.
+- **When the orchestrator cannot be reached** (no answer, a refusal, a poll past its 30 s timeout), the node reads the
+  catalog every `acl_version_check_interval`, as acl's poll would, until the orchestrator answers again. It never
+  keeps an old grant because the orchestrator is down. The log says `policy notices: the orchestrator cannot be
+  reached` once, and `answers again` when it does. A poll that hangs is known only at its timeout: until then the node
+  cannot tell it from the orchestrator holding it.
+- Without an orchestrator, acl polls the catalog as before.
+
 ## Stopping
 
 On SIGTERM the node stops seating new sessions and waits until the sessions end or `HUGR_DRAIN_DEADLINE` passes. Then
 it ends the rest, stops the doors and exits 0. Keep the pod's `terminationGracePeriodSeconds` above the deadline. A
-second SIGTERM skips the wait.
+second SIGTERM skips the wait. With an orchestrator the node stops listening for policy notices after the doors: the
+sessions it drains are still told of the platform's writes, and the open poll ends within the orchestrator's 25 s, so
+keep the grace 30 s above the deadline (hugr-platform does).
 
 ## What a profile may not change
 
 The bootstrap sets the node's trust settings, and no cluster-profile item may change them. These are
-`ca_cert_file`, `tresor_http_client`, `temp_directory`, the autoinstall settings and the extension repository settings,
-together with the hardening list in [Node groups and the cluster profile](cluster.md).
+`ca_cert_file`, `tresor_http_client`, `temp_directory`, `acl_policy_notices`, the autoinstall settings and the extension
+repository settings, together with the hardening list in [Node groups and the cluster profile](cluster.md).
