@@ -4,8 +4,9 @@
 # bootstrap e2e has passed on the image itself (amd64) and the image has answered (arm64).
 #
 #   a tag v*          -> ghcr.io/hugr-lab/hugr-node:<tag> (both platforms), a GitHub Release with the assets,
-#                        build provenance for both
-#   workflow_dispatch -> the dry run: the same builds and tests, nothing pushed
+#                        build provenance for both; hugr_node signed and the extension repository on GitHub Pages
+#                        (spec 058: https://hugr-lab.github.io/hugr-node/repository)
+#   workflow_dispatch -> the dry run: the same builds and tests, the repository signed and checked, nothing pushed
 #   a pull request that touches the release's machinery -> the dry run, so a release is proven before it is needed
 name: Release
 
@@ -175,9 +176,79 @@ jobs:
           docker tag "hugr-node:${{ matrix.arch }}" "$IMAGE:${GITHUB_REF_NAME}-${{ matrix.arch }}"
           docker push "$IMAGE:${GITHUB_REF_NAME}-${{ matrix.arch }}"
 
+  # spec 058: hugr_node as an extension repository in duckdb's protocol - signed with a key made for this release
+  # alone (its public half kept, the private one gone with the job), the site built from this release and the four
+  # before it, and checked. Every run builds and checks it; only a tag's is uploaded for the `pages` job to deploy
+  repository:
+    name: Repository (signed, checked)
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: dist-*
+
+      - name: Sign this release's hugr_node with a key made for it
+        id: sign
+        run: |
+          version="$(python3 scripts/ext_footer.py dist/dist-linux_amd64/hugr_node.duckdb_extension |
+            python3 -c 'import json, sys; print(json.load(sys.stdin)["extension_version"])')"
+          # a tag's build carries the tag as its footer's version (duckdb's git describe), a dry run's the commit
+          if [[ "$GITHUB_REF" == refs/tags/v* ]] && [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "the footer's version is $version, the tag $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          python3 scripts/extension_repository.py sign --pub-out "signed/hugr_node-$version.pem" --out signed \
+            dist/dist-*/hugr_node.duckdb_extension
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+
+      - name: The site - this release and, on a tag, the four releases before it
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          releases=(--release "${{ steps.sign.outputs.version }}=signed")
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            kept=0
+            for tag in $(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 50 \
+                --json tagName --jq '.[].tagName'); do
+              [ "$tag" != "$GITHUB_REF_NAME" ] || continue
+              # a release before spec 058 has no signed files: skipped. One that has them is downloaded or the job
+              # fails - a release dropped by a passing error would take its versioned path off the site
+              assets="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+              grep -qx "hugr_node-$tag.pem" <<<"$assets" || continue
+              gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "previous/$tag" \
+                --pattern 'hugr_node-*.duckdb_extension.gz' --pattern "hugr_node-$tag.pem"
+              releases+=(--release "$tag=previous/$tag")
+              kept=$((kept + 1))
+              [ "$kept" -lt 4 ] || break
+            done
+          fi
+          python3 scripts/extension_repository.py site --out site "${releases[@]}"
+          python3 scripts/extension_repository.py verify site
+          du -sh site
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: repository-signed
+          path: signed
+          if-no-files-found: error
+
+      # v3 packs hidden files (the site's .well-known/ and .nojekyll); v4 leaves them out unless told
+      - uses: actions/upload-pages-artifact@v3
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          path: site
+
   publish:
     name: Publish
-    needs: build
+    needs: [build, repository]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
@@ -189,6 +260,12 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: dist
+          pattern: dist-*
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: repository-signed
+          path: signed
 
       - name: One archive per platform
         run: |
@@ -197,7 +274,9 @@ jobs:
             platform="${dir#dist/dist-}"
             tar -C "$dir" -czf "out/hugr-node-${GITHUB_REF_NAME}-${platform}.tar.gz" .
           done
-          (cd out && sha256sum ./*.tar.gz | sed 's| \./| |' >SHA256SUMS)
+          # spec 058: the signed hugr_node per platform and the release's public key, as the repository serves them
+          cp signed/hugr_node-*.duckdb_extension.gz signed/hugr_node-*.pem out/
+          (cd out && sha256sum ./*.tar.gz ./*.duckdb_extension.gz ./*.pem | sed 's| \./| |' >SHA256SUMS)
           cat out/SHA256SUMS
 
       - name: The image for both platforms
@@ -217,7 +296,9 @@ jobs:
 
       - uses: actions/attest-build-provenance@v4
         with:
-          subject-path: out/*.tar.gz
+          subject-path: |
+            out/*.tar.gz
+            out/*.duckdb_extension.gz
 
       - name: The GitHub Release
         env:
@@ -227,5 +308,24 @@ jobs:
             --notes "The image: \`$IMAGE:$GITHUB_REF_NAME\` (${{ steps.image.outputs.digest }}).
           Each archive holds one platform's node CLI and the hugr_node loadable - unsigned: the platform's
           store re-signs it (scripts/extension_store.py assembles a set without the platform), with
-          manifest.json and SHA256SUMS." \
-            out/*.tar.gz out/SHA256SUMS
+          manifest.json and SHA256SUMS.
+          hugr_node-$GITHUB_REF_NAME-<platform>.duckdb_extension.gz is the loadable signed with a key made for
+          this release alone, hugr_node-$GITHUB_REF_NAME.pem its public half: the extension repository
+          https://hugr-lab.github.io/hugr-node/repository serves them (spec 058)." \
+            out/*.tar.gz out/*.duckdb_extension.gz out/*.pem out/SHA256SUMS
+
+  # spec 058: the repository's site deployed to GitHub Pages - after the release, so its files are assets first
+  pages:
+    name: Pages (the extension repository)
+    needs: [repository, publish]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

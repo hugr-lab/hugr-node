@@ -30,6 +30,9 @@ jobs:
         run: |
           pip install yamllint
           yamllint .github/workflows
+      # spec 058: the extension repository's script - sign, site, verify - on loadables the test makes (openssl only)
+      - name: The release scripts' tests
+        run: python3 test/scripts/test_extension_repository.py
 
   build-test-linux:
     name: Build + test (linux_amd64)
