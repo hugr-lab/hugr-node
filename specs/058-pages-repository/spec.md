@@ -1,6 +1,6 @@
 # Spec 058: the release publishes hugr_node as an extension repository on GitHub Pages
 
-- **Status**: draft
+- **Status**: implemented (accepted 2026-12-13)
 - **Date**: 2026-12-13
 
 ## Summary
@@ -77,6 +77,51 @@ made per release has nothing to rotate, nothing to leak and no person tied to it
 - **The bootstrap e2e** takes `hugr_node` from that directory, served over https as a source with discovery keys,
   instead of the run's own signed set.
 - **After the first tag,** hugr-platform's demo (spec 024) installs from the real Pages URL.
+
+## As built (2026-12-13)
+
+- **One script**, `scripts/extension_repository.py` (`ext_footer.parse_footer` reads a footer from bytes):
+  - `sign --pub-out <pem> --out <dir> <loadable>...`: the key in a temporary directory (0700, removed with it),
+    duckdb's signature (the same openssl call `extension_store.py` makes),
+    `<name>-<version>-<platform>.duckdb_extension.gz` per file;
+  - `site --out <dir> --release <tag>=<dir>...`: newest first; refuses a release whose files carry another version, or
+    do not verify against the release's own key, and an output folder that is not empty;
+  - `verify <dir>`: every file is the document or under one of the two templates, its footer is what its path names,
+    it verifies against a key the document lists, and the unversioned file is the versioned file of its release.
+- **The document** is `{"version": 1, "signature_keys": [<PEM>, ...]}`, newest key first: duckdb compacts a PEM key
+  itself, and the orchestrator reads PEM or base64 DER.
+- **The release workflow** has a job `repository` on every run, after the builds:
+  - it signs both loadables with a fresh key;
+  - on a tag, it takes the signed files and the key of the last four releases that have them (`gh release download`;
+    releases from before this spec are skipped);
+  - it builds the site and runs `verify`;
+  - it uploads the signed files (`repository-signed`) and, on a tag only, the site as the Pages artifact.
+
+  `publish` adds the signed files and the key to the release, to `SHA256SUMS` and to the build provenance. A job
+  `pages` (tag only, after `publish`) deploys the site. A dry run signs, builds and checks; it deploys nothing.
+- **The tag is the footer's version.** duckdb versions an extension by `git describe` and keeps a tag of the form
+  `v*.*.*` (v0.5.0's footer says `v0.5.0`). The job refuses a tag build whose footer says otherwise. A dry run's
+  footer carries the commit, and its site is built under that.
+- **Hidden files.** `actions/upload-pages-artifact@v3` packs `.well-known/` and `.nojekyll`; v4 would leave them out
+  unless told.
+- **Size.** A release is about 73 MB, both platforms gzipped. The newest release is stored twice (unversioned and
+  versioned), so five releases make about 440 MB, under Pages' 1 GB; each file is about 37 MB, under its 100 MB.
+- **Checked against duckdb v2.0.1 itself.** A locally built `hugr_node` signed by `sign`, in a site from `site`:
+  - duckdb's own `CREATE EXTENSION REPOSITORY ... WITH PREFIX '<site>/repository'` read the key from the document;
+  - `INSTALL hugr_node FROM` it succeeded;
+  - a copy with one byte changed was refused ("doesn't have a valid signature").
+- **Not the bootstrap e2e.** A node never fetches from a source; the orchestrator does. hugr-platform spec 024's demo,
+  which serves a site built by `sign` and `site` as the source `hugr`, proves that path instead.
+- **Before the first tag:**
+  - the repository needs GitHub Pages with the source "GitHub Actions";
+  - the `github-pages` environment must allow deployments from tags `v*`. Its default rule allows only the default
+    branch.
+- **Tests:**
+  - `test/scripts/test_extension_repository.py`, run by CI's lint job: sign; a site from two releases; verify passes;
+    verify refuses a changed byte, a key not listed, a dropped key, a stray file, a file at another platform's path and
+    an unversioned file that is no release's; site refuses a tag that is not the footer's, a file of another key and a
+    folder that is not empty; sign refuses a loadable without a version;
+  - the release's dry run on the real dists.
 
 ## Alternatives considered
 

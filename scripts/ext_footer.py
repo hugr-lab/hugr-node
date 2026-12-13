@@ -22,14 +22,22 @@ def read_footer(path):
         if f.tell() < FOOTER_SIZE:
             raise ValueError(f"{path}: shorter than a duckdb extension footer")
         f.seek(-FOOTER_SIZE, os.SEEK_END)
-        metadata = f.read(FOOTER_SIZE - 256)
+        tail = f.read(FOOTER_SIZE)
+    name = os.path.basename(path)
+    return parse_footer(tail, name[: -len(".duckdb_extension")] if name.endswith(".duckdb_extension") else name, path)
+
+
+def parse_footer(data, name, what="the file"):
+    """The footer of an extension's bytes (the whole file, or at least its last 512 bytes), under the name given."""
+    if len(data) < FOOTER_SIZE:
+        raise ValueError(f"{what}: shorter than a duckdb extension footer")
+    metadata = data[len(data) - FOOTER_SIZE:len(data) - 256]
     fields = [metadata[i * FIELD_SIZE:(i + 1) * FIELD_SIZE].rstrip(b"\0").decode() for i in range(8)]
     fields.reverse()
     if fields[0] != MAGIC:
-        raise ValueError(f"{path}: no duckdb extension footer (magic {fields[0]!r})")
-    name = os.path.basename(path)
+        raise ValueError(f"{what}: no duckdb extension footer (magic {fields[0]!r})")
     return {
-        "name": name[: -len(".duckdb_extension")] if name.endswith(".duckdb_extension") else name,
+        "name": name,
         "platform": fields[1],
         "duckdb_version": fields[2],
         "extension_version": fields[3],
