@@ -485,6 +485,34 @@ SELECT * FROM hugr_node_bootstrap_plan(doc_v2(), environment := '{"HUGR_ORCHESTR
 ----
 <REGEX>:.*HUGR_POD_CPU is a whole number of cores.*
 
+# spec 060: the size's thread count is the engine's threads, apart from its CPU - one core, four threads
+query I
+SELECT sql FROM hugr_node_bootstrap_plan(doc_v2(), environment := '{"HUGR_ORCHESTRATOR": "https://o",
+  "HUGR_ORCHESTRATOR_TOKEN_FILE": "/o", "HUGR_IDENTITY_ASSERTION_FILE": "/a", "HUGR_FLIGHT": "grpc://localhost:1",
+  "HUGR_POD_CPU": "1", "HUGR_POD_THREADS": "4"}') WHERE sql LIKE 'SET GLOBAL threads%';
+----
+SET GLOBAL threads = '4'
+
+# ...without it, the CPU as before
+query I
+SELECT sql FROM hugr_node_bootstrap_plan(doc_v2(), environment := '{"HUGR_ORCHESTRATOR": "https://o",
+  "HUGR_ORCHESTRATOR_TOKEN_FILE": "/o", "HUGR_IDENTITY_ASSERTION_FILE": "/a", "HUGR_FLIGHT": "grpc://localhost:1",
+  "HUGR_POD_CPU": "2"}') WHERE sql LIKE 'SET GLOBAL threads%';
+----
+SET GLOBAL threads = '2'
+
+# ...and a thread count that is no whole number from 1 to 1024 stops the node, naming the variable
+foreach threads 0 1025 four 1.5 -2
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(doc_v2(), environment := '{"HUGR_ORCHESTRATOR": "https://o",
+  "HUGR_ORCHESTRATOR_TOKEN_FILE": "/o", "HUGR_IDENTITY_ASSERTION_FILE": "/a", "HUGR_FLIGHT": "grpc://localhost:1",
+  "HUGR_POD_THREADS": "{threads}"}');
+----
+<REGEX>:.*HUGR_POD_THREADS is a whole number of threads from 1 to 1024.*
+
+endloop
+
 # a size below 1 MiB is no pod's - a Downward API divisor other than 1
 statement error
 SELECT * FROM hugr_node_bootstrap_plan(doc_v2(), environment := '{"HUGR_ORCHESTRATOR": "https://o",
@@ -891,6 +919,23 @@ SELECT step, sql FROM hugr_node_profile_statements(environment := '{"HUGR_POD_ME
 WHERE step LIKE '%threads%';
 ----
 6 profile: setting threads (cut to the pod)	SET GLOBAL "threads" = '8'
+
+# spec 060: the ceiling is the size's thread count when it gives one - one core, sixteen threads
+query II
+SELECT step, sql FROM hugr_node_profile_statements(environment := '{"HUGR_POD_CPU": "1", "HUGR_POD_THREADS": "16"}')
+WHERE step LIKE '%threads%';
+----
+6 profile: setting threads (cut to the pod)	SET GLOBAL "threads" = '16'
+
+statement ok
+ACL ADMIN CLUSTER SET threads = 6;
+
+# ...and a profile item under it is applied as written, above the CPU
+query II
+SELECT step, sql FROM hugr_node_profile_statements(environment := '{"HUGR_POD_CPU": "1", "HUGR_POD_THREADS": "16"}')
+WHERE step LIKE '%threads%';
+----
+6 profile: setting threads	SET GLOBAL "threads" = '6'
 
 statement ok
 ACL ADMIN CLUSTER SET threads = 2;

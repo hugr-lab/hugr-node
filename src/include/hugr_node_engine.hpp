@@ -2,9 +2,10 @@
 // hugr_node_engine.hpp - the engine against the pod (spec 010)
 //
 // A node sizes DuckDB from its container, not from the machine: the defaults it sets from the container's limits
-// (memory_limit 80% of the pod's memory - DuckDB's own ratio of a machine -, threads its CPU, max_temp_directory_size
-// 90% of the spill volume), and the ceilings a profile item for one of those settings is cut to (90% of the memory,
-// the CPU, 90% of the volume) - past them the pod is OOM-killed or evicted with every session on it. Pure: the pod's
+// (memory_limit 80% of the pod's memory - DuckDB's own ratio of a machine -, threads the size's thread count or else
+// its CPU (spec 060), max_temp_directory_size 90% of the spill volume), and the ceilings a profile item for one of
+// those settings is cut to (90% of the memory, the same threads, 90% of the volume) - past memory and spill the pod
+// is OOM-killed or evicted with every session on it; a thread count is a bound the platform sets. Pure: the pod's
 // numbers in, settings out; a memory string is parsed by the caller (duckdb's own parser) and handed in as bytes - a
 // value that is no finite amount (unlimited, a percentage) is handed in as the most there is, so the ceiling cuts it.
 // Every rule is simulated in test/cpp/test_hugr_node_engine.cpp.
@@ -23,6 +24,7 @@ namespace hugr_node {
 struct PodResources {
 	uint64_t memory = 0;        //! HUGR_POD_MEMORY: the container's memory limit, bytes (Downward API limits.memory)
 	uint64_t cpu = 0;           //! HUGR_POD_CPU: the container's CPU, whole cores (Downward API requests.cpu)
+	uint64_t threads = 0;       //! HUGR_POD_THREADS (spec 060): the size's thread count - threads are not cores
 	uint64_t temp_size = 0;     //! HUGR_TEMP_SIZE: the spill volume's size, bytes
 	std::string temp_directory; //! HUGR_TEMP_DIRECTORY: the spill volume's mount
 };
@@ -64,14 +66,19 @@ struct EngineSetting {
 	std::string value;
 };
 
+//! The engine's threads on this pod: the size's thread count when it gives one (spec 060), else its CPU; 0 = not said
+inline uint64_t PodThreads(const PodResources &pod) {
+	return pod.threads > 0 ? pod.threads : pod.cpu;
+}
+
 //! The settings the bootstrap writes before the profile, from the pod: only those the pod says something about
 inline std::vector<EngineSetting> EngineDefaults(const PodResources &pod) {
 	std::vector<EngineSetting> out;
 	if (pod.memory > 0) {
 		out.push_back({"memory_limit", MebibytesOf(pod.memory / 10 * 8)});
 	}
-	if (pod.cpu > 0) {
-		out.push_back({"threads", std::to_string(pod.cpu)});
+	if (PodThreads(pod) > 0) {
+		out.push_back({"threads", std::to_string(PodThreads(pod))});
 	}
 	if (pod.temp_size > 0) {
 		out.push_back({"max_temp_directory_size", MebibytesOf(pod.temp_size / 10 * 9)});
@@ -86,7 +93,7 @@ inline uint64_t EngineCeiling(EngineQuantity quantity, const PodResources &pod) 
 	case EngineQuantity::MEMORY:
 		return pod.memory / 10 * 9;
 	case EngineQuantity::THREADS:
-		return pod.cpu;
+		return PodThreads(pod);
 	case EngineQuantity::TEMP:
 		return pod.temp_size / 10 * 9;
 	default:
