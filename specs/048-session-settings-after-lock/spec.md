@@ -34,6 +34,7 @@ trace context (`acl_correlation_id`) with "the configuration has been locked". S
   2. `SET GLOBAL lock_configuration = true`.
 - **Nothing more is opened.** Every other setting stays locked, the node's own included. A session script (duckdb-acl
   spec 181) runs on the locked connection like the client does, so it may set the same settings and no others.
+  (Spec 061 adds one for the node's scripts alone: `operator_memory_limit`.)
 - `allowed_configs` is the node's hardening. It is not a profile item (`HARDENING_SETTINGS`): a profile item could
   otherwise open any setting after the lock.
 

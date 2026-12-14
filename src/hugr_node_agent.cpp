@@ -960,14 +960,22 @@ vector<PlanStep> EngineSteps(const AgentEnvironment &env) {
 	return steps;
 }
 
+//! spec 061: what the lock leaves to SQL that runs as the node and to nobody else - a session script's per-session
+//! memory cap. acl refuses a principal's SET of it (it is not on PORTABLE_SETTINGS), so only a boot or session script,
+//! or ACL NATIVE, sets it; a moved session does not carry it, its script runs again where it lands
+constexpr const char *NODE_SESSION_SETTINGS[] = {"operator_memory_limit"};
+
 //! spec 048: the lock leaves a client what spec 068 lets it SET on its own session - acl's one list (the session
-//! state's PORTABLE_SETTINGS, what a moved session carries) and nothing more: without it a locked node refused a
-//! client's SET TimeZone. duckdb's lock knows no scope, so the list is open to SET GLOBAL too - by whoever runs SQL as
-//! the node
+//! state's PORTABLE_SETTINGS, what a moved session carries) - and the node's own scripts spec 061's settings, nothing
+//! more: without it a locked node refused a client's SET TimeZone. duckdb's lock knows no scope, so the list is open
+//! to SET GLOBAL too - by whoever runs SQL as the node
 vector<PlanStep> LockSteps() {
 	string names;
 	for (auto name : acl::PORTABLE_SETTINGS) {
 		names += (names.empty() ? "" : ", ") + Quoted(name);
+	}
+	for (auto name : NODE_SESSION_SETTINGS) {
+		names += ", " + Quoted(name);
 	}
 	return {{"7 lock", "SET GLOBAL allowed_configs = [" + names + "]"},
 	        {"7 lock", "SET GLOBAL lock_configuration = true"}};
