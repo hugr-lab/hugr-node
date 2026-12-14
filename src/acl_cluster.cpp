@@ -387,8 +387,10 @@ string UpsertItem(CatalogBackend &catalog, const string &scope, const string &ki
 	auto table = catalog.Tbl("cluster_items");
 	auto where = " WHERE \"scope\" = " + Lit(scope) + " AND \"kind\" = " + Lit(kind) + " AND lower(\"name\") = lower(" +
 	             Lit(name) + ")";
+	// duckdb-acl spec 219: a write bumps its version row first, so inside the write the row holds the version this
+	// write makes - an item carries it as it is
 	string version =
-	    "(SELECT CAST(\"value\" AS BIGINT) FROM " + catalog.Tbl("meta") + " WHERE \"key\" = 'config_version') + 1";
+	    "(SELECT CAST(\"value\" AS BIGINT) FROM " + catalog.Tbl("meta") + " WHERE \"key\" = 'config_version')";
 	if (keep_pos) {
 		return "UPDATE " + table + " SET \"spec\" = " + Lit(spec) + ", \"class\" = " + Lit(item_class) +
 		       ", \"version\" = " + version + ", \"comment\" = " + Lit(comment) + where;
