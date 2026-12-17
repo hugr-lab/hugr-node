@@ -180,7 +180,9 @@ tresor whose SCOPE is the control plane's URL. The control plane answers with po
    orchestrator, acl reads the policy catalog only when it is told of a write (`acl_policy_notices`, see
    [Policy writes](#policy-writes)); a node without one keeps acl's poll.
 2. **tresor.** It logs in with the node's identity and attaches the service, acting for sessions.
-3. **The bootstrap document** from the control plane.
+3. **The bootstrap document** from the control plane. With an orchestrator, a `503` is its word to wait - another
+   pod prepares the catalog (hugr-platform spec 026) - so the node asks again after its `Retry-After`, up to 10
+   minutes, not ready meanwhile, and logs the orchestrator's sentence (spec 059).
 5. **The policy catalog.** The node installs and loads the catalog's extensions `FROM platform` (with an orchestrator,
    each ensured in the store first), attaches the catalog with the secret from tresor, and opens the policy.
 6. **The cluster profile**: settings, extensions (each ensured first with an orchestrator, then `FROM platform`),
@@ -236,7 +238,12 @@ refused then: the orchestrator's document names them. `HUGR_POD_*` and `HUGR_TEM
   }
   ```
 
-  - A database that holds no schema yet is opened with `acl_use_db`'s `init`, which creates it (and never migrates).
+  - A database that holds no schema yet is opened with `acl_use_db`'s `init`, which creates it (and never migrates) -
+    only by the node whose document says `"catalog": {"initialize": true}`, and only that node writes the first
+    policy (spec 059). The orchestrator names one such node per platform (hugr-platform spec 026), so nodes that
+    start together never race acl's DDL. Any other node on an empty catalog stops at step 5: "the catalog has no
+    schema and this node was not told to initialize it". A document that says both `initialize` and `migrate` is
+    refused.
   - It writes the policy only while the catalog lists no role mapping and no issuer but this one. The policy: the
     issuer; a client per application, accepting only that application's tokens (`AZP`); the role `platform_admin` with
     `cluster`, `policy` and `passthrough`, mapped from the `administrators` value of the roles claim for each client;

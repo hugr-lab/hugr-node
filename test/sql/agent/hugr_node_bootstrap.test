@@ -588,10 +588,12 @@ SELECT * FROM hugr_node_bootstrap_plan('{"version": 2, "node_group": "g", "node_
 
 # --- spec 015: the first policy - after the catalog (created when empty), before the engine; the mappings last ------
 
+# spec 059: the node the operator names to initialize (hugr-platform spec 026) - the only one whose plan creates the
+# schema and writes the first policy
 statement ok
 CREATE MACRO fp_doc(fp) AS '{"version": 2, "node_group": "etl", "node_label": "n1", "tresor": {"host": "t",
   "identity": {"issuer": "i", "client_id": "c"}}, "extensions": {"repository": "platform", "sources": ["core", "community"]},
-  "catalog": {"secret": "hugr_policy_catalog"}, "first_policy": ' || fp || '}';
+  "catalog": {"secret": "hugr_policy_catalog", "initialize": true}, "first_policy": ' || fp || '}';
 
 statement ok
 CREATE MACRO fp_ok() AS '{"issuer": {"name": "corp", "url": "https://login.example/t/v2.0",
@@ -622,6 +624,27 @@ WHERE step IN ('5 first policy', '6 engine', '6 profile') OR sql LIKE '%acl_use_
 5 first policy	ACL ADMIN MAP CLAIM 'hugr-admins' FROM CLIENT "dbeaver" TO ROLE platform_admin
 5 first policy	SET GLOBAL acl_allow_anonymous_admin = false
 6 profile	-- each item of acl_cluster_effective() in its order: hugr_node_profile_statements()
+
+# spec 059: a node the operator did not name carries the first policy but neither creates the schema nor writes it -
+# it opens a catalog that has its schema, or stops
+query II
+SELECT step, sql FROM hugr_node_bootstrap_plan(replace(fp_doc(fp_ok()), ', "initialize": true', ''),
+  environment := orchestrated_env())
+WHERE step = '5 first policy' OR sql LIKE '%acl_use_db%' OR sql LIKE '-- init%';
+----
+5 policy catalog	SELECT acl_use_db('hugr_policy', 'acl')
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(replace(fp_doc(fp_ok()), '"initialize": true', '"initialize": "yes"'),
+  environment := orchestrated_env());
+----
+<REGEX>:.*the bootstrap document's catalog initialize is true or false.*
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(replace(fp_doc(fp_ok()), '"initialize": true', '"initialize": true, "migrate": true'),
+  environment := orchestrated_env());
+----
+<REGEX>:.*the bootstrap document's catalog is to be initialized or migrated, never both.*
 
 # the plan's statements as the node runs them, on a catalog: each one is accepted, and run again - a start after a
 # write that stopped part-way - changes nothing

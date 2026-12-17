@@ -26,6 +26,8 @@ constexpr const char *PLATFORM_REPOSITORY = "platform";
 struct OrchestratorAnswer {
 	int status = 0;
 	string body;
+	//! spec 059: a 503's Retry-After in seconds (0: none, or not a number of seconds)
+	int64_t retry_after = 0;
 };
 
 //! one request to the orchestrator with the pod's token: POST with a JSON body, GET without; a timeout in seconds
