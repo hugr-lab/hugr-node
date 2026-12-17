@@ -683,6 +683,18 @@ BootstrapDocument BootstrapDocument::Parse(const string &json) {
 		}
 		out.catalog_migrate = yyjson_get_bool(migrate);
 	}
+	// spec 059: the one node that prepares an empty catalog - the operator's word too (hugr-platform spec 026)
+	auto initialize = yyjson_obj_get(catalog, "initialize");
+	if (initialize && !yyjson_is_null(initialize)) {
+		if (!yyjson_is_bool(initialize)) {
+			throw InvalidInputException("hugr_node: the bootstrap document's catalog initialize is true or false");
+		}
+		out.catalog_initialize = yyjson_get_bool(initialize);
+	}
+	if (out.catalog_initialize && out.catalog_migrate) {
+		throw InvalidInputException("hugr_node: the bootstrap document's catalog is to be initialized or migrated, "
+		                            "never both");
+	}
 	if (out.version == 1 && out.catalog_type.empty()) {
 		throw InvalidInputException("hugr_node: the bootstrap document's catalog has no type");
 	}
@@ -1065,7 +1077,7 @@ vector<PlanStep> BootstrapPlan(const AgentEnvironment &env_p, const BootstrapDoc
 			plan.push_back(step);
 		}
 	}
-	if (document.has_first_policy) {
+	if (document.catalog_initialize) {
 		plan.push_back({"5 policy catalog", "-- init only while the database holds no schema: " +
 		                                        CatalogSchemaSql(document) + " answers 0"});
 	}
@@ -1074,8 +1086,8 @@ vector<PlanStep> BootstrapPlan(const AgentEnvironment &env_p, const BootstrapDoc
 		                "-- migrate only a catalog that has its schema: " + CatalogSchemaSql(document) + " answers 1"});
 		plan.push_back(MigrateCatalogStep(document));
 	}
-	plan.push_back(UseCatalogStep(document, document.has_first_policy));
-	if (document.has_first_policy) {
+	plan.push_back(UseCatalogStep(document, document.catalog_initialize));
+	if (document.has_first_policy && document.catalog_initialize) {
 		plan.push_back({FIRST_POLICY_STEP, FirstPolicyGateNote(document)});
 		for (auto &step : FirstPolicySteps(document, std::set<string>())) {
 			plan.push_back(step);
@@ -1530,6 +1542,15 @@ OrchestratorAnswer OrchestratorRequest(DatabaseInstance &db, const AgentEnvironm
 	if (answer.body.empty()) {
 		answer.body = response->body;
 	}
+	// spec 059: how long a 503 asks the node to wait - whole seconds only (an HTTP date is not read)
+	if (response->headers.HasHeader("Retry-After")) {
+		auto value = response->headers.GetHeaderValue("Retry-After");
+		StringUtil::Trim(value);
+		if (!value.empty() && value.size() <= 6 &&
+		    std::all_of(value.begin(), value.end(), [](char c) { return c >= '0' && c <= '9'; })) {
+			answer.retry_after = std::stoll(value);
+		}
+	}
 	return answer;
 }
 
@@ -1543,6 +1564,38 @@ string OrchestratorCall(DatabaseInstance &db, const AgentEnvironment &env, const
 		throw IOException("hugr_node: the orchestrator answered %s with %d", path, answer.status);
 	}
 	return answer.body;
+}
+
+//! spec 059 (hugr-platform spec 026): the document, once the orchestrator serves it. A 503 is its word that the node
+//! waits - another pod prepares the catalog, or the orchestrator cannot read the platform now - so the node asks again
+//! after its Retry-After (1..60 s, 10 without one), for at most BOOTSTRAP_WAIT_SECONDS, not ready meanwhile; then it
+//! fails as any other answer does. The orchestrator's sentence is logged (it names a pod, never a credential).
+constexpr int64_t BOOTSTRAP_WAIT_SECONDS = 600;
+constexpr int64_t BOOTSTRAP_REQUEST_SECONDS = 30;
+
+string BootstrapDocumentWhenServed(DatabaseInstance &db, const AgentEnvironment &env) {
+	auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(BOOTSTRAP_WAIT_SECONDS);
+	while (true) {
+		// a timeout of its own: no retries in the HTTP client, which would take a 503 back without its Retry-After
+		auto answer = OrchestratorRequest(db, env, "/v1/bootstrap", nullptr, false, BOOTSTRAP_REQUEST_SECONDS);
+		if (answer.status >= 200 && answer.status <= 299) {
+			return answer.body;
+		}
+		if (answer.status != 503 || std::chrono::steady_clock::now() >= deadline) {
+			if (answer.status == 0) {
+				throw IOException("hugr_node: the orchestrator did not answer /v1/bootstrap");
+			}
+			throw IOException("hugr_node: the orchestrator answered /v1/bootstrap with %d", answer.status);
+		}
+		auto said = answer.body.substr(0, answer.body.find('\n'));
+		if (said.size() > 200) {
+			said = said.substr(0, 200);
+		}
+		auto pause = answer.retry_after > 0 ? MinValue<int64_t>(answer.retry_after, 60) : 10;
+		Log("step 2 bootstrap document: waiting " + std::to_string(pause) + " s - " +
+		    (said.empty() ? string("the orchestrator answered 503") : said));
+		std::this_thread::sleep_for(std::chrono::seconds(pause));
+	}
 }
 
 //! spec 056: one ensure of the bootstrap's, its failure naming the step
@@ -2094,7 +2147,7 @@ string RunPragma(ClientContext &context, const FunctionParameters &parameters) {
 		// spec 010: the orchestrator first, with the pod's own token; tresor and the node's identity from its answer
 		string text;
 		try {
-			text = OrchestratorCall(db, env, "/v1/bootstrap", nullptr);
+			text = BootstrapDocumentWhenServed(db, env);
 		} catch (std::exception &ex) {
 			throw InvalidInputException("hugr_node: bootstrap step \"2 bootstrap document\" failed: %s",
 			                            ErrorData(ex).RawMessage());
@@ -2180,9 +2233,10 @@ string RunPragma(ClientContext &context, const FunctionParameters &parameters) {
 		RunStep(db, step.step, step.sql);
 	}
 	// read only when it decides something: the listing walks every attached catalog, tresor's included
-	auto has_schema = (document.has_first_policy || document.catalog_migrate) &&
+	auto has_schema = (document.catalog_initialize || document.catalog_migrate) &&
 	                  CountOf(db, "5 policy catalog", CatalogSchemaSql(document)) > 0;
-	auto init = document.has_first_policy && !has_schema;
+	// spec 059: only the node the operator names creates the schema - nodes that start together never race acl's DDL
+	auto init = document.catalog_initialize && !has_schema;
 	if (document.catalog_migrate && has_schema) {
 		auto migrate = MigrateCatalogStep(document);
 		auto answer = RunStep(db, migrate.step, migrate.sql, false);
@@ -2191,8 +2245,17 @@ string RunPragma(ClientContext &context, const FunctionParameters &parameters) {
 		    (answer_rows.Count() == 0 ? string("no answer") : answer_rows.GetValue(0, 0).ToString()));
 	}
 	auto use = UseCatalogStep(document, init);
-	RunStep(db, use.step, use.sql);
-	if (document.has_first_policy) {
+	try {
+		RunStep(db, use.step, use.sql);
+	} catch (std::exception &) {
+		// spec 059: an empty catalog is the named node's to create - said in words, not as acl's own refusal
+		if (!init && !document.catalog_initialize && CountOf(db, "5 policy catalog", CatalogSchemaSql(document)) == 0) {
+			throw InvalidInputException("hugr_node: bootstrap step \"5 policy catalog\" failed: the catalog has no "
+			                            "schema and this node was not told to initialize it");
+		}
+		throw;
+	}
+	if (document.has_first_policy && document.catalog_initialize) {
 		WriteFirstPolicy(db, document);
 	}
 	for (auto &step : EngineSteps(env)) {

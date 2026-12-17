@@ -617,6 +617,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 for f in sorted(os.listdir(set_files)) if f.endswith(".duckdb_extension")]
             return self.answer(200, json.dumps({"set": "e2e", "duckdb": duckdb, "entries": entries}).encode())
         if self.path != "/v1/bootstrap": return self.answer(404)
+        try:   # spec 059: the orchestrator holds this many bootstraps back - another pod prepares the catalog
+            busy = int(open(overlay + ".busy").read())
+        except (FileNotFoundError, ValueError):
+            busy = 0
+        if busy > 0:
+            with open(overlay + ".busy", "w") as f: f.write(str(busy - 1))
+            said = b"the catalog is being prepared by hugr-node-e2e-other"
+            self.send_response(503); self.send_header("Retry-After", "1")
+            self.send_header("Content-Type", "text/plain"); self.send_header("Content-Length", str(len(said)))
+            self.end_headers(); return self.wfile.write(said)
         doc = {"version": 2, "node_group": "e2e", "node_label": label,
                "tresor": {"host": ts_host, "identity": {"issuer": issuer, "client_id": "keynode", "scope": ""}},
                "extensions": {"repository": "platform", "sources": ["core"]},
@@ -964,13 +974,36 @@ IDP_PID=$!
 for _ in $(seq 50); do curl -sf -o /dev/null --cacert "$TMP/ca.pem" "$IDP/jwks" && break; sleep 0.1; done
 
 # the operator's platform names its first policy: the orchestrator answers it from here on, with a catalog schema
-# nobody wrote and a group of its own
-cat >"$TMP/doc-overlay.json" <<EOF
-{"node_group": "first", "catalog": {"secret": "hugr_policy_catalog", "schema": "acl_first"},
+# nobody wrote and a group of its own - first to a node it did not name to initialize the catalog (spec 059,
+# hugr-platform spec 026): that one stops at step 5, the empty catalog not its to create
+first_overlay() { # [initialize]: the document's catalog with the operator's word, or without
+	local flag=""
+	[ -z "${1:-}" ] || flag=', "initialize": true'
+	cat >"$TMP/doc-overlay.json" <<JSON
+{"node_group": "first", "catalog": {"secret": "hugr_policy_catalog", "schema": "acl_first"$flag},
  "first_policy": {"issuer": {"name": "platform_idp", "url": "$IDP", "audiences": ["api://hugr"], "roles_claim": "roles"},
                   "clients": [{"name": "console", "client_id": "hugr-console"}], "administrators": "hugr-admins",
                   "resource_groups": [{"name": "first", "default": true}, {"name": "second"}]}}
-EOF
+JSON
+}
+first_overlay
+start_orchestrated_node a "$FLIGHT_A_PORT" "$TMP/node-a-unnamed.log"
+unnamed_exited() { ! kill -0 "$NODE_A_PID" 2>/dev/null; }
+wait_for 90 unnamed_exited || fail "a node not named to initialize the empty catalog did not stop"
+status=0
+wait "$NODE_A_PID" || status=$?
+NODE_A_PID=""
+[ "$status" != 0 ] &&
+	grep -q 'the catalog has no schema and this node was not told to initialize it' "$TMP/node-a-unnamed.log" &&
+	! grep -q 'step 5 first policy: written' "$TMP/node-a-unnamed.log" || {
+	redact <"$TMP/node-a-unnamed.log" >&2
+	fail "a node not named to initialize did not stop at step 5 with its sentence (exit $status)"
+}
+echo "ok: a node the orchestrator did not name stopped at step 5 on the empty catalog, writing nothing"
+# the named one - held back twice first (503 with Retry-After: another pod prepares the catalog): it waits, then
+# creates the schema and writes the first policy
+first_overlay initialize
+echo 2 >"$TMP/doc-overlay.json.busy"
 : >"$TMP/reports.jsonl" # this part's reports only
 start_orchestrated_node a "$FLIGHT_A_PORT" "$TMP/node-a-first.log"
 grep_ready() { grep -q 'hugr_node: ready' "$TMP/node-a-first.log"; }
@@ -978,9 +1011,16 @@ wait_for 90 grep_ready || {
 	redact <"$TMP/node-a-first.log" >&2
 	fail "the node on an empty catalog did not become ready"
 }
+[ "$(grep -c 'step 2 bootstrap document: waiting 1 s - the catalog is being prepared by hugr-node-e2e-other' \
+	"$TMP/node-a-first.log")" = 2 ] || {
+	redact <"$TMP/node-a-first.log" >&2
+	fail "the node did not wait out the orchestrator's two 503s"
+}
 grep -q 'step 5 first policy: written - issuer platform_idp, 1 client(s), 2 resource group(s)' "$TMP/node-a-first.log" ||
 	fail "the first node did not write the first policy"
-echo "ok: the first node on an empty catalog wrote the first policy and serves"
+echo "ok: the node named to initialize waited out two 503s, then created the catalog, wrote the first policy and serves"
+rm -f "$TMP/doc-overlay.json.busy"
+first_overlay # the others are not named: they open the catalog it made
 # spec 057: the node tells the orchestrator the version its writes made - the first policy's, once it serves
 reported_by_a() {
 	local v
@@ -1063,16 +1103,20 @@ if [ -n "$LAZY_ADBC" ]; then
 	[[ "$got" != *ERROR* ]] || fail "the session script was not dropped: $got"
 	echo "ok: on a locked node a session script sets operator_memory_limit, and the client cannot"
 fi
+# node b named in its turn - the first preparer's Lease lapsed (hugr-platform spec 026): it finishes what the first
+# left, and finds the catalog made and the policy written
+first_overlay initialize
 start_orchestrated_node b "$FLIGHT_B_PORT" "$TMP/node-b-first.log"
 grep_ready() { grep -q 'hugr_node: ready' "$TMP/node-b-first.log"; }
 wait_for 90 grep_ready || {
 	redact <"$TMP/node-b-first.log" >&2
 	fail "the second node on the first policy's catalog did not become ready"
 }
+first_overlay
 grep -q 'step 5 first policy: the catalog holds its policy - nothing written' "$TMP/node-b-first.log" &&
 	! grep -q 'first policy: written\|step 5 first policy: ok' "$TMP/node-b-first.log" ||
-	fail "the second node wrote the first policy again"
-echo "ok: the second node found the first policy and wrote nothing"
+	fail "the second node, named after the first, wrote the first policy again"
+echo "ok: the second node, named after the first, found the first policy and wrote nothing"
 
 # the administrators' token from the console's client is the platform's administrator; from another application, no one
 as_principal() { # <azp> <sql>: an operator's process on the catalog, the statement under the token

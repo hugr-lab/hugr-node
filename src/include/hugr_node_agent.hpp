@@ -113,6 +113,9 @@ struct BootstrapDocument {
 	FirstPolicy first_policy;
 	//! spec 017: the operator's word that this node (the upgrade's canary) migrates the catalog at step 5
 	bool catalog_migrate = false;
+	//! spec 059 (hugr-platform spec 026): the operator's word that this node alone prepares an empty catalog - creates
+	//! its schema and writes the first policy; every other node opens a catalog that has its schema, or stops
+	bool catalog_initialize = false;
 
 	//! refuses an unknown version, a missing field (named), spec 055's `repository` and a catalog extension whose
 	//! source the platform does not list
