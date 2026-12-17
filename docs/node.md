@@ -232,7 +232,8 @@ refused then: the orchestrator's document names them. `HUGR_POD_*` and `HUGR_TEM
   "first_policy": {
     "issuer": {"name": "corp", "url": "https://login.example/t/v2.0", "audiences": ["api://hugr"],
                "roles_claim": "roles"},
-    "clients": [{"name": "console", "client_id": "<the console's application id>"}],
+    "clients": [{"name": "console", "client_id": "<the console's application id>"},
+                {"name": "desktop", "client_id": "<a desktop application's id>", "flows": ["authcode", "device"]}],
     "administrators": "hugr-admins",
     "resource_groups": [{"name": "etl", "default": true}, {"name": "bi"}]
   }
@@ -245,7 +246,9 @@ refused then: the orchestrator's document names them. `HUGR_POD_*` and `HUGR_TEM
     schema and this node was not told to initialize it". A document that says both `initialize` and `migrate` is
     refused.
   - It writes the policy only while the catalog lists no role mapping and no issuer but this one. The policy: the
-    issuer; a client per application, accepting only that application's tokens (`AZP`); the role `platform_admin` with
+    issuer; a client per application, accepting only that application's tokens (`AZP`) - and a client with `flows`
+    (`authcode`, `device`, `password`) also carries its id and flows (`CLIENT ID … FLOWS …`), which the doors advertise,
+    so DBeaver and the JDBC driver sign in by it with nothing but host and port (spec 063); the role `platform_admin` with
     `cluster`, `policy` and `passthrough`, mapped from the `administrators` value of the roles claim for each client;
     each resource group (one default), bound to `platform_admin`.
   - The mappings are written last, so a start that stopped part-way is completed by the next one, and a catalog that

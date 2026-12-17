@@ -76,6 +76,9 @@ struct FirstPolicy {
 	vector<string> audiences;
 	struct Client {
 		string name, client_id;
+		//! spec 063: the flows a client signs in with (authcode, device, password) - written as CLIENT ID ... FLOWS, so
+		//! the doors advertise it; none: the client is token-only (AZP)
+		vector<string> flows;
 	};
 	vector<Client> clients;
 	string administrators;
