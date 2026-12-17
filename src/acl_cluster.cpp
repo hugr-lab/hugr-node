@@ -977,7 +977,9 @@ bool ClusterBundleMaySet(const string &name) {
 	    "acl_quack_fetch_window", "acl_quack_fetch_window_max", "acl_quack_prepare_inline_rows",
 	    "acl_quack_rebalance_buffer_bytes", "acl_quack_result_ttl", "acl_quack_server_keep_alive_timeout",
 	    "acl_quack_server_max_connections", "acl_quack_target_batch_bytes", "acl_session_idle_timeout",
-	    "acl_stream_queue_timeout", "acl_version_check_interval"};
+	    "acl_stream_queue_timeout", "acl_version_check_interval",
+	    // spec 062: duckdb-acl 222's trace registry - how long a session may trace, how long and how much is kept
+	    "acl_trace_max_minutes", "acl_trace_keep_minutes", "acl_trace_max_records", "acl_trace_max_bytes"};
 	return TUNING_SETTINGS.count(name) > 0;
 }
 

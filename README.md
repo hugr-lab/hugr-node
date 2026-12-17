@@ -37,6 +37,10 @@ does, for development.
 
 > **Status: in progress** - the code moved here from duckdb-acl with its history (spec 001; duckdb-acl spec 127).
 
+**User docs** are read on the platform's documentation site, https://hugr-lab.github.io/hugr-platform/, in its section
+"The node". The site takes this repository's `docs/` at the release the platform's chart pins, so `docs/` is still
+where a change to the node documents itself (hugr-platform spec 029).
+
 ## Build
 
 ```sh
