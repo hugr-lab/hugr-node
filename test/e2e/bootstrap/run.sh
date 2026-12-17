@@ -982,7 +982,9 @@ first_overlay() { # [initialize]: the document's catalog with the operator's wor
 	cat >"$TMP/doc-overlay.json" <<JSON
 {"node_group": "first", "catalog": {"secret": "hugr_policy_catalog", "schema": "acl_first"$flag},
  "first_policy": {"issuer": {"name": "platform_idp", "url": "$IDP", "audiences": ["api://hugr"], "roles_claim": "roles"},
-                  "clients": [{"name": "console", "client_id": "hugr-console"}], "administrators": "hugr-admins",
+                  "clients": [{"name": "console", "client_id": "hugr-console"},
+                              {"name": "desktop", "client_id": "hugr-desktop", "flows": ["authcode", "device"]}],
+                  "administrators": "hugr-admins",
                   "resource_groups": [{"name": "first", "default": true}, {"name": "second"}]}}
 JSON
 }
@@ -1016,9 +1018,34 @@ wait_for 90 grep_ready || {
 	redact <"$TMP/node-a-first.log" >&2
 	fail "the node did not wait out the orchestrator's two 503s"
 }
-grep -q 'step 5 first policy: written - issuer platform_idp, 1 client(s), 2 resource group(s)' "$TMP/node-a-first.log" ||
+grep -q 'step 5 first policy: written - issuer platform_idp, 2 client(s), 2 resource group(s)' "$TMP/node-a-first.log" ||
 	fail "the first node did not write the first policy"
 echo "ok: the node named to initialize waited out two 503s, then created the catalog, wrote the first policy and serves"
+# spec 063: the first policy's desktop client carries its id and flows, so the door advertises it - the Flight door's
+# discover-auth handshake (duckdb-acl spec 064), unauthenticated; the console's client stays token-only, not advertised
+if python3 -c 'import pyarrow.flight' 2>/dev/null; then
+	cat >"$TMP/discover.py" <<'DISCOVER'
+import sys
+import pyarrow.flight as fl
+class Discover(fl.ClientAuthHandler):
+    doc = b""
+    def authenticate(self, outgoing, incoming):
+        outgoing.write(b"discover-auth")
+        Discover.doc = incoming.read()
+    def get_token(self):
+        return b""
+fl.FlightClient("grpc://localhost:" + sys.argv[1]).authenticate(Discover())
+print(Discover.doc.decode())
+DISCOVER
+	doc="$(python3 "$TMP/discover.py" "$FLIGHT_A_PORT" 2>&1)" || fail "the door's discovery: $doc"
+	python3 -c '
+import json, sys
+doc = json.loads(sys.argv[1])
+clients = [c for i in doc["issuers"] if i["name"] == "platform_idp" for c in i.get("clients", [])]
+assert clients == [{"name": "desktop", "client_id": "hugr-desktop", "flows": ["authcode", "device"]}], clients
+' "$doc" || fail "the door does not advertise the first policy's desktop client alone: $doc"
+	echo "ok: the door advertises the first policy's desktop client with its flows; the console's stays token-only"
+fi
 rm -f "$TMP/doc-overlay.json.busy"
 first_overlay # the others are not named: they open the catalog it made
 # spec 057: the node tells the orchestrator the version its writes made - the first policy's, once it serves

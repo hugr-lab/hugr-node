@@ -315,6 +315,26 @@ FirstPolicy ParseFirstPolicy(duckdb_yyjson::yyjson_val *object, const string &no
 			if (!client_names.insert(client.name).second || !client_ids.insert(client.client_id).second) {
 				refuse("names a client or a client_id twice");
 			}
+			// spec 063: a client people sign in with - the flows a door advertises for it, each once
+			auto flows = yyjson_obj_get(item, "flows");
+			if (flows && !yyjson_is_null(flows)) {
+				if (!yyjson_is_arr(flows)) {
+					refuse("has a client whose flows are not a list");
+				}
+				std::set<string> seen;
+				size_t fidx, fmax;
+				yyjson_val *flow;
+				yyjson_arr_foreach(flows, fidx, fmax, flow) {
+					string name = yyjson_is_str(flow) ? yyjson_get_str(flow) : "";
+					if (name != "authcode" && name != "device" && name != "password") {
+						refuse("has a client flow that is not authcode, device or password");
+					}
+					if (!seen.insert(name).second) {
+						refuse("names a client flow twice");
+					}
+					client.flows.push_back(name);
+				}
+			}
 			out.clients.push_back(std::move(client));
 		}
 	}
@@ -948,11 +968,17 @@ vector<PlanStep> FirstPolicySteps(const BootstrapDocument &doc, const std::set<s
 		add("ACL ADMIN GRANT RESOURCE GROUP " + Ident(group.name) + " TO ROLE " + FIRST_ADMIN_ROLE);
 	}
 	add("ACL ADMIN CREATE ISSUER IF NOT EXISTS " + Ident(policy.issuer_name) + " URL " + Quoted(policy.issuer_url));
-	// a token counts only when the application asked for it (AZP); its roles are the mapped values of the claim
+	// a token counts only when the application asked for it (AZP); its roles are the mapped values of the claim. A
+	// client people sign in with (spec 063) also carries its id and flows, which the doors advertise
 	for (auto &client : policy.clients) {
+		string sign_in;
+		if (!client.flows.empty()) {
+			sign_in =
+			    " CLIENT ID " + Quoted(client.client_id) + " FLOWS (" + StringUtil::Join(client.flows, ", ") + ")";
+		}
 		add("ACL ADMIN CREATE CLIENT IF NOT EXISTS " + Ident(client.name) + " ISSUER " + Ident(policy.issuer_name) +
 		    " AUDIENCES " + quoted_list(policy.audiences) + " AZP (" + Quoted(client.client_id) + ") ROLES FROM (" +
-		    Quoted(policy.roles_claim) + ")");
+		    Quoted(policy.roles_claim) + ")" + sign_in);
 	}
 	// a role holding an admin scope is reached only through a client's own mapping (duckdb-acl spec 095)
 	for (auto &client : policy.clients) {

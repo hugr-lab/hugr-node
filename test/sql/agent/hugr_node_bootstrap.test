@@ -598,7 +598,8 @@ CREATE MACRO fp_doc(fp) AS '{"version": 2, "node_group": "etl", "node_label": "n
 statement ok
 CREATE MACRO fp_ok() AS '{"issuer": {"name": "corp", "url": "https://login.example/t/v2.0",
   "audiences": ["api://hugr", "api://hugr-tools"], "roles_claim": "roles"},
-  "clients": [{"name": "console", "client_id": "0000-console"}, {"name": "dbeaver", "client_id": "it''s"}],
+  "clients": [{"name": "console", "client_id": "0000-console"},
+    {"name": "dbeaver", "client_id": "it''s", "flows": ["authcode", "device"]}],
   "administrators": "hugr-admins", "resource_groups": [{"name": "etl", "default": true}, {"name": "bi-x"}]}';
 
 query II
@@ -619,7 +620,7 @@ WHERE step IN ('5 first policy', '6 engine', '6 profile') OR sql LIKE '%acl_use_
 5 first policy	ACL ADMIN GRANT RESOURCE GROUP "bi-x" TO ROLE platform_admin
 5 first policy	ACL ADMIN CREATE ISSUER IF NOT EXISTS "corp" URL 'https://login.example/t/v2.0'
 5 first policy	ACL ADMIN CREATE CLIENT IF NOT EXISTS "console" ISSUER "corp" AUDIENCES ('api://hugr', 'api://hugr-tools') AZP ('0000-console') ROLES FROM ('roles')
-5 first policy	ACL ADMIN CREATE CLIENT IF NOT EXISTS "dbeaver" ISSUER "corp" AUDIENCES ('api://hugr', 'api://hugr-tools') AZP ('it''s') ROLES FROM ('roles')
+5 first policy	ACL ADMIN CREATE CLIENT IF NOT EXISTS "dbeaver" ISSUER "corp" AUDIENCES ('api://hugr', 'api://hugr-tools') AZP ('it''s') ROLES FROM ('roles') CLIENT ID 'it''s' FLOWS (authcode, device)
 5 first policy	ACL ADMIN MAP CLAIM 'hugr-admins' FROM CLIENT "console" TO ROLE platform_admin
 5 first policy	ACL ADMIN MAP CLAIM 'hugr-admins' FROM CLIENT "dbeaver" TO ROLE platform_admin
 5 first policy	SET GLOBAL acl_allow_anonymous_admin = false
@@ -690,7 +691,7 @@ statement ok
 ACL ADMIN CREATE CLIENT IF NOT EXISTS "console" ISSUER "corp" AUDIENCES ('api://hugr', 'api://hugr-tools') AZP ('0000-console') ROLES FROM ('roles');
 
 statement ok
-ACL ADMIN CREATE CLIENT IF NOT EXISTS "dbeaver" ISSUER "corp" AUDIENCES ('api://hugr', 'api://hugr-tools') AZP ('it''s') ROLES FROM ('roles');
+ACL ADMIN CREATE CLIENT IF NOT EXISTS "dbeaver" ISSUER "corp" AUDIENCES ('api://hugr', 'api://hugr-tools') AZP ('it''s') ROLES FROM ('roles') CLIENT ID 'it''s' FLOWS (authcode, device);
 
 statement ok
 ACL ADMIN MAP CLAIM 'hugr-admins' FROM CLIENT "console" TO ROLE platform_admin;
@@ -713,6 +714,14 @@ SELECT name, issuer, azp, unmapped FROM acl_clients() ORDER BY name;
 ----
 console	corp	["0000-console"]	ignore
 dbeaver	corp	["it's"]	ignore
+
+# spec 063: the client people sign in with carries its id and flows - what the doors advertise; the console's is
+# token-only
+query III
+SELECT name, client_id, flows FROM acl_clients() ORDER BY name;
+----
+console	NULL	NULL
+dbeaver	it's	["authcode","device"]
 
 query III
 SELECT scope_name, external_value, role FROM acl_role_mappings() ORDER BY scope_name;
@@ -829,6 +838,25 @@ SELECT * FROM hugr_node_bootstrap_plan(fp_doc(replace(fp_ok(), '"name": "dbeaver
   environment := orchestrated_env());
 ----
 <REGEX>:.*first_policy names a client or a client_id twice.*
+
+# spec 063: a client's flows are a list of authcode, device and password, each once
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_doc(replace(fp_ok(), '"flows": ["authcode", "device"]', '"flows": ["implicit"]')),
+  environment := orchestrated_env());
+----
+<REGEX>:.*first_policy has a client flow that is not authcode, device or password.*
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_doc(replace(fp_ok(), '"flows": ["authcode", "device"]', '"flows": ["device", "device"]')),
+  environment := orchestrated_env());
+----
+<REGEX>:.*first_policy names a client flow twice.*
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_doc(replace(fp_ok(), '"flows": ["authcode", "device"]', '"flows": "authcode"')),
+  environment := orchestrated_env());
+----
+<REGEX>:.*first_policy has a client whose flows are not a list.*
 
 statement error
 SELECT * FROM hugr_node_bootstrap_plan(fp_doc(replace(fp_ok(), '{"name": "bi-x"}', '{"name": "etl"}')),
