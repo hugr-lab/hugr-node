@@ -434,6 +434,19 @@ ACL ROLE "ops_cluster" CLUSTER SET acl_flight_max_message_bytes = 33554432;
 statement ok
 ACL ROLE "ops_cluster" CLUSTER SET acl_lineage_buffer_bytes = 8388608;
 
+# spec 062: duckdb-acl 222's trace registry - its limits and retention - is tuning
+statement ok
+ACL ROLE "ops_cluster" CLUSTER SET acl_trace_max_minutes = 30;
+
+statement ok
+ACL ROLE "ops_cluster" CLUSTER SET acl_trace_keep_minutes = 120;
+
+statement ok
+ACL ROLE "ops_cluster" CLUSTER SET acl_trace_max_records = 5000;
+
+statement ok
+ACL ROLE "ops_cluster" CLUSTER SET acl_trace_max_bytes = 33554432;
+
 statement error
 ACL ROLE "ops_cluster" CLUSTER SET acl_audit_queue_bytes = 1;
 ----

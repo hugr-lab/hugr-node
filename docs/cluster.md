@@ -67,7 +67,7 @@ detaching it brings the cluster's back there, never a `DETACH`; a detach (and it
 the scope - a group's item depends on the cluster's source of a name only while the group has none of
 its own.
 `LINEAGE '<scheme>://<host:port>[/<database>]'` names the source in lineage as others know it (spec
-112, [lineage](lineage.md#a-sources-identity)): the item's spec carries it as `lineage`, and a node
+112, [duckdb-acl's lineage](https://hugr-lab.github.io/duckdb-acl/lineage/#a-sources-identity)): the item's spec carries it as `lineage`, and a node
 attaches the source with it (`ATTACH … LINEAGE '…'`). It is a name, never a credential.
 `acl_cluster_effective()` lists what applies to *this* node (the cluster's items with its group's over
 them, each with the scope it came from); `acl_cluster_applied(version)` is the node agent saying which
@@ -334,7 +334,8 @@ in its heartbeat; the orchestrator rolls the nodes (hugr-node spec 010, hugr-pla
   ordering defaults, the http client's timeouts and retries, `TimeZone` / `Calendar`, and acl's limits,
   windows and timeouts (`acl_max_sessions`, `acl_max_result_rows`, `acl_quack_*` sizes, `acl_*_timeout`,
   `acl_flight_stream_idle` / `acl_flight_ingest_idle`, the load report's critical level `acl_node_admit_memory`,
-  `acl_alias_types` / `acl_enum_types`, `acl_lineage_namespace` / `_level`, `acl_profile_level`, ...).
+  `acl_alias_types` / `acl_enum_types`, `acl_lineage_namespace` / `_level`, `acl_profile_level`, the trace
+  registry's limits `acl_trace_max_minutes` / `_keep_minutes` / `_max_records` / `_max_bytes`, ...).
   Anything else - a data path (`http_proxy*`, an endpoint, a log or audit sink), a key
   location, the audit, a repository - is `passthrough`'s. `acl_node_group` is the deployment's, never an item.
 - **The telemetry's destination is the cluster's** (spec 005): acl_otel, built into hugr_node, exports nothing until
