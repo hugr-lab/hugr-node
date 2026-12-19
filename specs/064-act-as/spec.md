@@ -15,8 +15,8 @@ the exported records) - all three on duckdb-ext-common v0.20.0 (ACLA 5, ACLC 5, 
 
 ## Design
 
-- **The re-pin.** duckdb-acl 53209d7 → 83ba6e2 (#398), tresor 3f5b948 → 5368042 (#122), acl-otel 03ed75d → #67's
-  merge. The headers of duckdb-ext-common are byte for byte the same in the three (v0.20.0), which the build checks.
+- **The re-pin.** duckdb-acl 53209d7 → 83ba6e2 (#398), tresor 3f5b948 → 5368042 (#122), acl-otel 03ed75d → 77ea53c
+  (#67). The headers of duckdb-ext-common are byte for byte the same in the three (v0.20.0), which the build checks.
 - **The policy catalog is schema 34** (min_reader 34): a node of an older build does not serve a catalog where a role
   may act for others. The platform's catalog initializer (hugr-platform spec 026) migrates it, as every step.
 - **The setting is tuning.** `acl_max_acting_records` (256 - how many users one pool session acts for at once; at
