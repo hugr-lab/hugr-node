@@ -447,6 +447,10 @@ ACL ROLE "ops_cluster" CLUSTER SET acl_trace_max_records = 5000;
 statement ok
 ACL ROLE "ops_cluster" CLUSTER SET acl_trace_max_bytes = 33554432;
 
+# spec 064: duckdb-acl 223 - how many users one pool session may act for at once
+statement ok
+ACL ROLE "ops_cluster" CLUSTER SET acl_max_acting_records = 64;
+
 statement error
 ACL ROLE "ops_cluster" CLUSTER SET acl_audit_queue_bytes = 1;
 ----

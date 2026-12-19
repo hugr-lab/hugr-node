@@ -335,7 +335,8 @@ in its heartbeat; the orchestrator rolls the nodes (hugr-node spec 010, hugr-pla
   windows and timeouts (`acl_max_sessions`, `acl_max_result_rows`, `acl_quack_*` sizes, `acl_*_timeout`,
   `acl_flight_stream_idle` / `acl_flight_ingest_idle`, the load report's critical level `acl_node_admit_memory`,
   `acl_alias_types` / `acl_enum_types`, `acl_lineage_namespace` / `_level`, `acl_profile_level`, the trace
-  registry's limits `acl_trace_max_minutes` / `_keep_minutes` / `_max_records` / `_max_bytes`, ...).
+  registry's limits `acl_trace_max_minutes` / `_keep_minutes` / `_max_records` / `_max_bytes`, `acl_max_acting_records` -
+  how many users one pool session acts for at once, duckdb-acl spec 223, ...).
   Anything else - a data path (`http_proxy*`, an endpoint, a log or audit sink), a key
   location, the audit, a repository - is `passthrough`'s. `acl_node_group` is the deployment's, never an item.
 - **The telemetry's destination is the cluster's** (spec 005): acl_otel, built into hugr_node, exports nothing until
