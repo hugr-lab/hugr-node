@@ -22,7 +22,7 @@ statement ok
 ACL ADMIN CLUSTER SET threads = 2;
 
 statement ok
-UPDATE store.acl.meta SET "value" = '35' WHERE "key" = 'schema_version';
+UPDATE store.acl.meta SET "value" = '36' WHERE "key" = 'schema_version';
 
 statement ok
 UPDATE store.acl.meta SET "value" = '34' WHERE "key" = 'min_reader_version';
@@ -30,7 +30,7 @@ UPDATE store.acl.meta SET "value" = '34' WHERE "key" = 'min_reader_version';
 statement error
 ACL ADMIN CLUSTER SET threads = 3;
 ----
-<REGEX>:.*this node's build writes 34.*
+<REGEX>:.*this node's build writes 35.*
 
 # the profile reads still serve
 query I

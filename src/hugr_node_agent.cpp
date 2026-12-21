@@ -262,12 +262,145 @@ void RequireFirstPolicyName(const string &value, const char *what) {
 	}
 }
 
+const char *FIRST_ADMIN_ROLE = "platform_admin";
+
+[[noreturn]] void RefuseFirstPolicy(const char *what) {
+	throw InvalidInputException("hugr_node: the bootstrap document's first_policy %s", what);
+}
+
+//! A namespace's or a ServiceAccount's name as Kubernetes takes one: lower-case letters, digits, '-' (an account's also
+//! '.') - so neither can carry the ':' that parts a token's subject
+bool KubernetesName(const string &value, size_t max, bool dots) {
+	auto alnum = [](char c) {
+		return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+	};
+	return !value.empty() && value.size() <= max && alnum(value.front()) && alnum(value.back()) &&
+	       std::all_of(value.begin(), value.end(), [&](char c) { return alnum(c) || c == '-' || (dots && c == '.'); });
+}
+
+//! spec 065: the cluster's issuer and the services whose ServiceAccounts it signs for; both optional, a service never
+//! without the issuer. `out` holds the rest of the first policy already
+void ParseServices(duckdb_yyjson::yyjson_val *object, FirstPolicy &out) {
+	using namespace duckdb_yyjson; // NOLINT
+	static constexpr size_t MAX_SERVICES = 16;
+	size_t idx, max;
+	yyjson_val *item;
+	auto issuer = yyjson_obj_get(object, "cluster_issuer");
+	if (issuer && !yyjson_is_null(issuer)) {
+		if (!yyjson_is_obj(issuer)) {
+			RefuseFirstPolicy("has a cluster_issuer that is not an object");
+		}
+		out.cluster_issuer_name = StrField(issuer, "name");
+		RequireFirstPolicyName(out.cluster_issuer_name, "a cluster issuer");
+		out.cluster_issuer_url = StrField(issuer, "url");
+		if (!StringUtil::StartsWith(out.cluster_issuer_url, "https://") ||
+		    StringUtil::Contains(out.cluster_issuer_url, "@")) {
+			RefuseFirstPolicy("names a cluster_issuer url that is not an https URL without userinfo");
+		}
+		if (StringUtil::CIEquals(out.cluster_issuer_name, out.issuer_name) ||
+		    out.cluster_issuer_url == out.issuer_url) {
+			RefuseFirstPolicy("names one issuer twice - the cluster_issuer has the issuer's name or url");
+		}
+		auto is_private = yyjson_obj_get(issuer, "private");
+		if (is_private && !yyjson_is_null(is_private) && !yyjson_is_bool(is_private)) {
+			RefuseFirstPolicy("has a cluster_issuer whose private is not true or false");
+		}
+		out.cluster_issuer_private = is_private && yyjson_is_true(is_private);
+		auto audiences = yyjson_obj_get(issuer, "audiences");
+		if (audiences && yyjson_is_arr(audiences)) {
+			yyjson_arr_foreach(audiences, idx, max, item) {
+				if (!yyjson_is_str(item) || !*yyjson_get_str(item)) {
+					RefuseFirstPolicy("has a cluster_issuer audience that is not a non-empty string");
+				}
+				out.cluster_audiences.emplace_back(yyjson_get_str(item));
+			}
+		}
+		if (out.cluster_audiences.empty()) {
+			RefuseFirstPolicy("names no cluster_issuer audiences - the services' tokens carry them");
+		}
+	}
+	auto services = yyjson_obj_get(object, "services");
+	if (!services || yyjson_is_null(services)) {
+		return;
+	}
+	if (!yyjson_is_arr(services)) {
+		RefuseFirstPolicy("has services that are not a list");
+	}
+	if (yyjson_arr_size(services) == 0) {
+		return;
+	}
+	if (out.cluster_issuer_name.empty()) {
+		RefuseFirstPolicy("names services without the cluster_issuer that signs their tokens");
+	}
+	if (yyjson_arr_size(services) > MAX_SERVICES) {
+		RefuseFirstPolicy("names more than 16 services");
+	}
+	std::set<string> names, subjects, targets;
+	for (auto &client : out.clients) {
+		names.insert(client.name); // a service's client stands beside them
+	}
+	yyjson_arr_foreach(services, idx, max, item) {
+		FirstPolicy::Service service;
+		service.name = StrField(item, "name");
+		RequireFirstPolicyName(service.name, "a service");
+		if (service.name == FIRST_ADMIN_ROLE) {
+			RefuseFirstPolicy("names a service platform_admin - that role is the administrators'");
+		}
+		if (!names.insert(service.name).second) {
+			RefuseFirstPolicy("names a service twice, or as a client is named");
+		}
+		auto name_space = StrField(item, "namespace"), account = StrField(item, "service_account");
+		if (!KubernetesName(name_space, 63, false) || !KubernetesName(account, 253, true)) {
+			RefuseFirstPolicy("has a service whose namespace or service_account is not a Kubernetes name");
+		}
+		service.subject = "system:serviceaccount:" + name_space + ":" + account;
+		// two clients for one account would accept the same token - the policy refuses it where it is used
+		if (!subjects.insert(service.subject).second) {
+			RefuseFirstPolicy("names two services for one service_account");
+		}
+		auto act_for = yyjson_obj_get(item, "act_for");
+		std::set<string> seen;
+		size_t ridx, rmax;
+		yyjson_val *role;
+		if (act_for && yyjson_is_arr(act_for)) {
+			yyjson_arr_foreach(act_for, ridx, rmax, role) {
+				string target = yyjson_is_str(role) ? yyjson_get_str(role) : "";
+				RequireFirstPolicyName(target, "a role to act for");
+				if (target == FIRST_ADMIN_ROLE) {
+					RefuseFirstPolicy("has a service that acts for platform_admin - no pool acts for an administrator");
+				}
+				if (!seen.insert(target).second) {
+					RefuseFirstPolicy("has a service that acts for one role twice");
+				}
+				targets.insert(target);
+				service.act_for.push_back(target);
+			}
+		}
+		if (service.act_for.empty()) {
+			RefuseFirstPolicy("has a service without act_for - the roles whose users it runs statements for");
+		}
+		auto group = yyjson_obj_get(item, "group");
+		if (group && !yyjson_is_null(group)) {
+			service.group = StrField(item, "group");
+			bool held = std::any_of(out.resource_groups.begin(), out.resource_groups.end(),
+			                        [&](const FirstPolicy::Group &known) { return known.name == service.group; });
+			if (!held) {
+				RefuseFirstPolicy("has a service whose group is none of its resource_groups");
+			}
+		}
+		out.services.push_back(std::move(service));
+	}
+	for (auto &service : out.services) {
+		if (targets.count(service.name)) {
+			RefuseFirstPolicy("has a service that acts for a service's role - a pool acts for users' roles");
+		}
+	}
+}
+
 //! spec 015: the first policy, every field required - a partial one would write an IdP nobody can sign in through
 FirstPolicy ParseFirstPolicy(duckdb_yyjson::yyjson_val *object, const string &node_group) {
 	using namespace duckdb_yyjson; // NOLINT
-	auto refuse = [](const char *what) {
-		throw InvalidInputException("hugr_node: the bootstrap document's first_policy %s", what);
-	};
+	auto refuse = RefuseFirstPolicy;
 	if (!yyjson_is_obj(object)) {
 		refuse("is not an object");
 	}
@@ -372,6 +505,7 @@ FirstPolicy ParseFirstPolicy(duckdb_yyjson::yyjson_val *object, const string &no
 	if (!has_own) {
 		refuse("names no resource group for this node's group");
 	}
+	ParseServices(object, out);
 	return out;
 }
 
@@ -929,13 +1063,14 @@ PlanStep MigrateCatalogStep(const BootstrapDocument &doc) {
 	        "SELECT acl_migrate_catalog(" + Quoted(POLICY_ALIAS) + ", " + Quoted(doc.catalog_schema) + ")"};
 }
 
-const char *FIRST_ADMIN_ROLE = "platform_admin";
 const char *FIRST_POLICY_STEP = "5 first policy";
 
 //! spec 015: what decides whether the first policy is written - shown by the plan, read by the run
 string FirstPolicyGateNote(const BootstrapDocument &doc) {
+	auto &cluster = doc.first_policy.cluster_issuer_name;
 	return "-- only while the catalog lists no role mapping (acl_role_mappings()) and no issuer but " +
-	       Ident(doc.first_policy.issuer_name) + " (acl_issuers()); a resource group it holds is kept as it is";
+	       Ident(doc.first_policy.issuer_name) + (cluster.empty() ? "" : " and " + Ident(cluster)) +
+	       " (acl_issuers()); a resource group it holds is kept as it is";
 }
 
 //! spec 015: the first policy's statements, the anonymous hatch open for them alone. Each one is IF NOT EXISTS or an
@@ -979,6 +1114,36 @@ vector<PlanStep> FirstPolicySteps(const BootstrapDocument &doc, const std::set<s
 		add("ACL ADMIN CREATE CLIENT IF NOT EXISTS " + Ident(client.name) + " ISSUER " + Ident(policy.issuer_name) +
 		    " AUDIENCES " + quoted_list(policy.audiences) + " AZP (" + Quoted(client.client_id) + ") ROLES FROM (" +
 		    Quoted(policy.roles_claim) + ")" + sign_in);
+	}
+	// spec 065: the cluster's issuer and its services - before the mappings, which close the gate
+	if (!policy.cluster_issuer_name.empty()) {
+		add("ACL ADMIN CREATE ISSUER IF NOT EXISTS " + Ident(policy.cluster_issuer_name) + " URL " +
+		    Quoted(policy.cluster_issuer_url) + (policy.cluster_issuer_private ? " KUBERNETES" : ""));
+	}
+	// a pool acts only for roles that exist: they are created bare, the administrator gives them their grants
+	std::set<string> targets;
+	for (auto &service : policy.services) {
+		for (auto &role : service.act_for) {
+			if (targets.insert(role).second) {
+				add("ACL ADMIN CREATE ROLE IF NOT EXISTS " + Ident(role));
+			}
+		}
+	}
+	for (auto &service : policy.services) {
+		vector<string> act_for;
+		for (auto &role : service.act_for) {
+			act_for.push_back(Ident(role));
+		}
+		auto role = Ident(service.name);
+		add("ACL ADMIN CREATE ROLE IF NOT EXISTS " + role);
+		add("ACL ADMIN ALTER ROLE " + role + " SET ACT FOR ROLES (" + StringUtil::Join(act_for, ", ") + ")");
+		if (!service.group.empty()) {
+			add("ACL ADMIN GRANT RESOURCE GROUP " + Ident(service.group) + " TO ROLE " + role);
+		}
+		// exactly this account's tokens, for the nodes' audience; the role is the client's, never the token's to say
+		add("ACL ADMIN CREATE CLIENT IF NOT EXISTS " + role + " ISSUER " + Ident(policy.cluster_issuer_name) +
+		    " AUDIENCES " + quoted_list(policy.cluster_audiences) + " REQUIRE (sub = " + Quoted(service.subject) +
+		    ") ROLES CONSTANT (" + Quoted(service.name) + ")");
 	}
 	// a role holding an admin scope is reached only through a client's own mapping (duckdb-acl spec 095)
 	for (auto &client : policy.clients) {
@@ -1415,7 +1580,10 @@ void WriteFirstPolicy(DatabaseInstance &db, const BootstrapDocument &document) {
 	auto mappings = CountOf(db, FIRST_POLICY_STEP, "SELECT count(*) FROM acl_role_mappings()");
 	auto other_issuers =
 	    CountOf(db, FIRST_POLICY_STEP,
-	            "SELECT count(*) FROM acl_issuers() WHERE name <> " + Quoted(document.first_policy.issuer_name));
+	            "SELECT count(*) FROM acl_issuers() WHERE name <> " + Quoted(document.first_policy.issuer_name) +
+	                (document.first_policy.cluster_issuer_name.empty()
+	                     ? string()
+	                     : " AND name <> " + Quoted(document.first_policy.cluster_issuer_name)));
 	if (mappings > 0 || other_issuers > 0) {
 		Log("step 5 first policy: the catalog holds its policy - nothing written");
 		return;
@@ -1438,7 +1606,10 @@ void WriteFirstPolicy(DatabaseInstance &db, const BootstrapDocument &document) {
 	}
 	Log("step 5 first policy: written - issuer " + document.first_policy.issuer_name + ", " +
 	    std::to_string(document.first_policy.clients.size()) + " client(s), " +
-	    std::to_string(document.first_policy.resource_groups.size()) + " resource group(s)");
+	    std::to_string(document.first_policy.resource_groups.size()) + " resource group(s)" +
+	    (document.first_policy.services.empty()
+	         ? string()
+	         : ", " + std::to_string(document.first_policy.services.size()) + " service(s)"));
 }
 
 int64_t LiveSessions(DatabaseInstance &db) {

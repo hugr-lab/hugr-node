@@ -87,6 +87,17 @@ struct FirstPolicy {
 		bool is_default = false;
 	};
 	vector<Group> resource_groups;
+	//! spec 065: the cluster's own issuer ("" = none) and the services that prove themselves with its tokens
+	string cluster_issuer_name, cluster_issuer_url;
+	bool cluster_issuer_private = false; // its keys are the API server's alone: KUBERNETES (duckdb-acl spec 225)
+	vector<string> cluster_audiences;
+	struct Service {
+		string name;    // its role and its client
+		string subject; // system:serviceaccount:<namespace>:<account>
+		vector<string> act_for;
+		string group; // "" = none
+	};
+	vector<Service> services;
 };
 
 //! What the control plane answers at GET <HUGR_CONTROL_PLANE>/v1/bootstrap (version 1), or the orchestrator at
