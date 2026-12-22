@@ -981,7 +981,9 @@ bool ClusterBundleMaySet(const string &name) {
 	    // spec 062: duckdb-acl 222's trace registry - how long a session may trace, how long and how much is kept
 	    "acl_trace_max_minutes", "acl_trace_keep_minutes", "acl_trace_max_records", "acl_trace_max_bytes",
 	    // spec 064: duckdb-acl 223 - how many users one pool session may act for at once
-	    "acl_max_acting_records"};
+	    "acl_max_acting_records",
+	    // spec 069: duckdb-acl 217 and 230 - how long a silent quack client keeps its statement, and its unread result
+	    "acl_quack_running_silence_max", "acl_quack_unread_silence_max"};
 	return TUNING_SETTINGS.count(name) > 0;
 }
 
