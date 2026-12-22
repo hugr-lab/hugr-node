@@ -23,10 +23,13 @@ namespace hugr_node {
 
 //! The local part: what the pod's environment holds - the way into tresor and the control plane, never a credential
 struct AgentEnvironment {
-	string tresor;           // HUGR_TRESOR: tresor-server's host (a leading "tresor:" is cut)
-	string issuer;           // HUGR_IDENTITY_ISSUER
-	string client_id;        // HUGR_IDENTITY_CLIENT_ID
-	string scope;            // HUGR_IDENTITY_SCOPE (optional): the OAuth scope of the login
+	string tresor;    // HUGR_TRESOR: tresor-server's host (a leading "tresor:" is cut)
+	string issuer;    // HUGR_IDENTITY_ISSUER
+	string client_id; // HUGR_IDENTITY_CLIENT_ID
+	string scope;     // HUGR_IDENTITY_SCOPE (optional): the OAuth scope of the login
+	//! spec 066: HUGR_TRESOR_SESSION_AUDIENCE (optional): sessions' own tokens go to tresor as they are, those meant
+	//! for this audience; empty: tresor exchanges them as the node's client
+	string session_audience;
 	string assertion_file;   // HUGR_IDENTITY_ASSERTION_FILE: the projected service-account token (FLOW federated)
 	string private_key_file; // HUGR_IDENTITY_PRIVATE_KEY_FILE: dev only, private_key_jwt (FLOW client_credentials)
 	string key_id;           // HUGR_IDENTITY_KEY_ID (optional, with the private key)
@@ -120,7 +123,7 @@ struct BootstrapDocument {
 	//! version 2: the node's label (its pod's name - duckdb-acl spec 134 acl_node_label), tresor and the node's
 	//! identity in the IdP, the heartbeat's interval
 	string node_label;
-	string tresor_host, tresor_issuer, tresor_client_id, tresor_scope;
+	string tresor_host, tresor_issuer, tresor_client_id, tresor_scope, tresor_session_audience;
 	int64_t heartbeat_interval = 15;
 	//! version 2 (spec 015): written by the node that attaches a catalog nobody administers yet
 	bool has_first_policy = false;

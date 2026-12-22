@@ -521,6 +521,7 @@ AgentEnvironment AgentEnvironment::FromProcess() {
 	env.issuer = EnvOr("HUGR_IDENTITY_ISSUER");
 	env.client_id = EnvOr("HUGR_IDENTITY_CLIENT_ID");
 	env.scope = EnvOr("HUGR_IDENTITY_SCOPE");
+	env.session_audience = EnvOr("HUGR_TRESOR_SESSION_AUDIENCE");
 	env.assertion_file = EnvOr("HUGR_IDENTITY_ASSERTION_FILE");
 	env.private_key_file = EnvOr("HUGR_IDENTITY_PRIVATE_KEY_FILE");
 	env.key_id = EnvOr("HUGR_IDENTITY_KEY_ID");
@@ -560,6 +561,7 @@ AgentEnvironment AgentEnvironment::FromJson(const string &json) {
 	env.issuer = StrField(root, "HUGR_IDENTITY_ISSUER");
 	env.client_id = StrField(root, "HUGR_IDENTITY_CLIENT_ID");
 	env.scope = StrField(root, "HUGR_IDENTITY_SCOPE");
+	env.session_audience = StrField(root, "HUGR_TRESOR_SESSION_AUDIENCE");
 	env.assertion_file = StrField(root, "HUGR_IDENTITY_ASSERTION_FILE");
 	env.private_key_file = StrField(root, "HUGR_IDENTITY_PRIVATE_KEY_FILE");
 	env.key_id = StrField(root, "HUGR_IDENTITY_KEY_ID");
@@ -638,6 +640,7 @@ void AgentEnvironment::Validate() const {
 		refuse(issuer, "HUGR_IDENTITY_ISSUER");
 		refuse(client_id, "HUGR_IDENTITY_CLIENT_ID");
 		refuse(scope, "HUGR_IDENTITY_SCOPE");
+		refuse(session_audience, "HUGR_TRESOR_SESSION_AUDIENCE");
 		refuse(control_plane, "HUGR_CONTROL_PLANE");
 		// the bearer goes there: https, and no userinfo (a URL's value never reaches an error or a log)
 		if (!StringUtil::StartsWith(orchestrator, "https://") || StringUtil::Contains(orchestrator, "@")) {
@@ -721,6 +724,7 @@ BootstrapDocument BootstrapDocument::Parse(const string &json) {
 		out.tresor_issuer = StrField(identity, "issuer");
 		out.tresor_client_id = StrField(identity, "client_id");
 		out.tresor_scope = StrField(identity, "scope");
+		out.tresor_session_audience = StrField(tresor, "session_audience"); // spec 066
 		if (out.tresor_host.empty() || out.tresor_issuer.empty() || out.tresor_client_id.empty()) {
 			throw InvalidInputException("hugr_node: the bootstrap document (version 2) names no tresor host, issuer "
 			                            "and client_id - the node logs in to tresor with them");
@@ -955,9 +959,12 @@ vector<PlanStep> TresorSteps(const AgentEnvironment &env) {
 	if (!env.scope.empty()) {
 		params.push_back("OAUTH_SCOPE " + Quoted(env.scope));
 	}
+	// spec 066: only the operator's word sends a session's own token out, and only one meant for the audience named
+	auto acting = env.session_audience.empty() ? string()
+	                                           : ", EXCHANGE 'none', EXCHANGE_AUDIENCE " + Quoted(env.session_audience);
 	return {{"2 tresor", "CREATE SECRET " + string(IDENTITY_SECRET) + " (" + StringUtil::Join(params, ", ") + ")"},
 	        {"2 tresor", "ATTACH " + Quoted("tresor:" + env.tresor) + " AS " + TRESOR_ALIAS + " (SECRET " +
-	                         IDENTITY_SECRET + ", ACT_FOR_SESSIONS true" +
+	                         IDENTITY_SECRET + ", ACT_FOR_SESSIONS true" + acting +
 	                         (env.tresor_insecure_http ? ", INSECURE_HTTP true" : "") + ")"}};
 }
 
@@ -1238,6 +1245,7 @@ AgentEnvironment WithDocument(const AgentEnvironment &env, const BootstrapDocume
 	merged.issuer = document.tresor_issuer;
 	merged.client_id = document.tresor_client_id;
 	merged.scope = document.tresor_scope;
+	merged.session_audience = document.tresor_session_audience;
 	if (merged.tresor_insecure_http) {
 		RequireLoopbackTresor(merged.tresor);
 	}

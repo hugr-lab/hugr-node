@@ -12,7 +12,7 @@ its users' own secrets are never read.
 
 ## Design
 
-- **`HUGR_TRESOR_SESSION_AUDIENCE`** (and the same field of the orchestrator's document): the audience of the tokens
+- **`HUGR_TRESOR_SESSION_AUDIENCE`** (orchestrated: `tresor.session_audience` of the document; both are refused): the audience of the tokens
   users bring to this node. Set, the attach adds `EXCHANGE 'none', EXCHANGE_AUDIENCE '<it>'`; empty, the attach is as
   it was. Read, merged and shown in the plan as the other `HUGR_TRESOR*` settings are.
 - It is an audience, not a secret; it may be in the plan and the log.

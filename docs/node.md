@@ -68,6 +68,7 @@ A release (a tag `v*`, spec 008) publishes `ghcr.io/hugr-lab/hugr-node:<tag>` fo
 | `HUGR_TRESOR` | tresor-server's host |
 | `HUGR_IDENTITY_ISSUER`, `HUGR_IDENTITY_CLIENT_ID` | the node's issuer and client id at the IdP |
 | `HUGR_IDENTITY_SCOPE` | optional: the OAuth scope of the login |
+| `HUGR_TRESOR_SESSION_AUDIENCE` | optional (spec 066): the audience of the tokens users bring to this node. Set, tresor gets a session's own token as it is and exchanges it itself (its `issuers[].sessions`): what Entra needs, where the node's managed identity cannot exchange a user's token. Empty, the node's client exchanges it first (Keycloak) |
 | `HUGR_IDENTITY_ASSERTION_FILE` | the projected service-account token (below) |
 | `HUGR_CONTROL_PLANE` | the control plane's https base URL |
 | `HUGR_CA_FILE` | optional: a CA bundle for certificates no public root signs. It replaces the system roots, so include them too when the node reaches public services |
@@ -210,8 +211,9 @@ hugr-platform's operator).
 | `HUGR_POD_THREADS` | optional (spec 060): the size's thread count, 1 to 1024 - the engine's threads apart from its cores; without it the CPU decides |
 | `HUGR_TEMP_DIRECTORY`, `HUGR_TEMP_SIZE` | the spill volume's mount and its size (bytes, `600GiB` or `600Gi`) |
 
-`HUGR_TRESOR`, `HUGR_IDENTITY_ISSUER`, `HUGR_IDENTITY_CLIENT_ID`, `HUGR_IDENTITY_SCOPE` and `HUGR_CONTROL_PLANE` are
-refused then: the orchestrator's document names them. `HUGR_POD_*` and `HUGR_TEMP_*` work without an orchestrator too.
+`HUGR_TRESOR`, `HUGR_TRESOR_SESSION_AUDIENCE`, `HUGR_IDENTITY_ISSUER`, `HUGR_IDENTITY_CLIENT_ID`,
+`HUGR_IDENTITY_SCOPE` and `HUGR_CONTROL_PLANE` are refused then: the orchestrator's document names them (the audience
+as `tresor.session_audience`). `HUGR_POD_*` and `HUGR_TEMP_*` work without an orchestrator too.
 
 - **The document** (version 2) comes from `GET <HUGR_ORCHESTRATOR>/v1/bootstrap` with the first token as the bearer. It
   names the group, the node's label, tresor and the node's identity in the IdP, the platform's extension sources, the
