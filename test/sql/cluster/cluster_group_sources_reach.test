@@ -138,6 +138,32 @@ ACL ADMIN GRANT CATALOG hist TO ROLE loader WITH (select);
 ----
 true	group etl does not list sources crm, archive, which role loader reads - CLUSTER SET SOURCES (sales, crm, archive) IN GROUP etl
 
+# spec 068: a role that group does not serve - nobody's rights are computed for its note (acl_exposures is every role's,
+# on every object), and none is said; the loader's own grant does compute them
+statement ok
+CALL enable_logging('QueryLog', storage='memory');
+
+query IT
+ACL ADMIN GRANT CATALOG hist TO ROLE analyst WITH (select) MAIN;
+----
+true	NULL
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE message LIKE 'SELECT DISTINCT "role" FROM acl_exposures(%';
+----
+0
+
+statement ok
+ACL ADMIN GRANT CATALOG hist TO ROLE loader WITH (select);
+
+query I
+SELECT count(*) > 0 FROM duckdb_logs WHERE message LIKE 'SELECT DISTINCT "role" FROM acl_exposures(%';
+----
+true
+
+statement ok
+CALL disable_logging();
+
 query TT
 SELECT source, listed FROM acl_cluster_group_sources('etl') WHERE NOT listed ORDER BY source;
 ----
