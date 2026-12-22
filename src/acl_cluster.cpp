@@ -2444,7 +2444,7 @@ struct GroupSourceRow {
 	string repair;
 };
 
-vector<GroupSourceRow> GroupSources(PolicyStore &store, const string &only_group) {
+vector<GroupSourceRow> GroupSources(PolicyStore &store, const string &only_group, const string &only_role = string()) {
 	RequireClusterCatalog(store.catalog, "acl_cluster_group_sources");
 	auto &catalog = *store.catalog;
 	auto db = store.instance.lock();
@@ -2546,6 +2546,11 @@ vector<GroupSourceRow> GroupSources(PolicyStore &store, const string &only_group
 		auto member = [&](const string &role) {
 			return members.count(role) > 0 || (group.second && !bound.count(role));
 		};
+		// spec 068: one role is asked about (a grant's note) and the group serves others - who reaches the sources is
+		// every role's rights on every object, computed for nothing
+		if (!only_role.empty() && !member(only_role)) {
+			continue;
+		}
 		auto set = rows_of("SELECT \"spec\" FROM " + catalog.Tbl("cluster_items") +
 		                   " WHERE \"scope\" = " + Lit(group.first) + " AND \"kind\" = 'sources'");
 		bool has_list = !set.empty() && !SourceSetAll(set[0][0].ToString());
@@ -2663,7 +2668,7 @@ string GrantSourcesNote(PolicyStore &store, const string &function, const vector
 	// group's own source has its own ATTACH
 	vector<std::pair<string, vector<string>>> by_repair; // "<group>\x1f<repair>" -> sources, in the rows' order
 	try {
-		for (auto &row : GroupSources(store, string())) {
+		for (auto &row : GroupSources(store, string(), role)) {
 			if (row.listed != 0 || std::find(row.roles.begin(), row.roles.end(), role) == row.roles.end()) {
 				continue;
 			}
