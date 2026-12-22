@@ -18,6 +18,8 @@ its users' own secrets are never read.
 - It is an audience, not a secret; it may be in the plan and the log.
 - The pins: tresor 823ef84 (spec 063); duckdb-acl c103603, which has spec 228 the azure readers need, comes with spec
   065's.
+  v0.6.9: duckdb-acl a6e2b39 - a locked node reads Entra's keys (its spec 101; with v0.6.8 nobody signs in with Entra),
+  and the cluster's keys are asked for as the API server writes them (its spec 225).
 
 ## Testing
 
