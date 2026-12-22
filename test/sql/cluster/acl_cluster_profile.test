@@ -451,6 +451,13 @@ ACL ROLE "ops_cluster" CLUSTER SET acl_trace_max_bytes = 33554432;
 statement ok
 ACL ROLE "ops_cluster" CLUSTER SET acl_max_acting_records = 64;
 
+# spec 069: duckdb-acl 217 and 230 - how long a silent quack client keeps its running statement, and its unread result
+statement ok
+ACL ROLE "ops_cluster" CLUSTER SET acl_quack_running_silence_max = 1800;
+
+statement ok
+ACL ROLE "ops_cluster" CLUSTER SET acl_quack_unread_silence_max = 120;
+
 statement error
 ACL ROLE "ops_cluster" CLUSTER SET acl_audit_queue_bytes = 1;
 ----
