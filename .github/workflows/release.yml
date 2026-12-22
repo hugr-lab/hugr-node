@@ -174,7 +174,14 @@ jobs:
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           docker tag "hugr-node:${{ matrix.arch }}" "$IMAGE:${GITHUB_REF_NAME}-${{ matrix.arch }}"
-          docker push "$IMAGE:${GITHUB_REF_NAME}-${{ matrix.arch }}"
+          # ghcr.io refused v0.6.12's arm64 push twice with "unknown blob", after half an hour's build each time: a push
+          # is tried again here, the layers it already took are kept
+          for attempt in 1 2 3 4 5; do
+            docker push "$IMAGE:${GITHUB_REF_NAME}-${{ matrix.arch }}" && exit 0
+            echo "::warning::the image's push failed (attempt $attempt of 5)"
+            sleep $((attempt * 20))
+          done
+          exit 1
 
   # spec 058: hugr_node as an extension repository in duckdb's protocol - signed with a key made for this release
   # alone (its public half kept, the private one gone with the job), the site built from this release and the four
