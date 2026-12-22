@@ -50,8 +50,9 @@ resource group and a client that accepts that one account.
   account twice (two clients would accept one token); a namespace or an account Kubernetes would not take as a name; an
   empty `act_for`, a role in it twice, or `platform_admin` in it; a group the document does not hold.
 - **An older node** ignores the two fields.
-- **The pins**: duckdb-acl with spec 225 (policy catalog schema 35, min_reader 34); tresor and acl-otel on the same
-  duckdb-ext-common (the build refuses copies that differ).
+- **The pins**: duckdb-acl a786b3d → c103603 (specs 225: policy catalog schema 35, min_reader 34; 226, 227 and 228
+  come with it), tresor 5368042 → ad1cbf0, acl-otel 77ea53c → 8d2f215 - all three on duckdb-ext-common v0.21.0 (the
+  build refuses copies that differ).
 
 ## Security
 
