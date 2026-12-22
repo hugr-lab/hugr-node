@@ -985,7 +985,11 @@ first_overlay() { # [initialize]: the document's catalog with the operator's wor
                   "clients": [{"name": "console", "client_id": "hugr-console"},
                               {"name": "desktop", "client_id": "hugr-desktop", "flows": ["authcode", "device"]}],
                   "administrators": "hugr-admins",
-                  "resource_groups": [{"name": "first", "default": true}, {"name": "second"}]}}
+                  "resource_groups": [{"name": "first", "default": true}, {"name": "second"}],
+                  "cluster_issuer": {"name": "cluster", "url": "https://kubernetes.default.svc.cluster.local",
+                                     "private": true, "audiences": ["api://hugr"]},
+                  "services": [{"name": "mcp", "namespace": "agents", "service_account": "mcp-server",
+                                "act_for": ["analysts", "engineers"], "group": "second"}]}}
 JSON
 }
 first_overlay
@@ -1018,9 +1022,22 @@ wait_for 90 grep_ready || {
 	redact <"$TMP/node-a-first.log" >&2
 	fail "the node did not wait out the orchestrator's two 503s"
 }
-grep -q 'step 5 first policy: written - issuer platform_idp, 2 client(s), 2 resource group(s)' "$TMP/node-a-first.log" ||
+grep -q 'step 5 first policy: written - issuer platform_idp, 2 client(s), 2 resource group(s), 1 service(s)' "$TMP/node-a-first.log" ||
 	fail "the first node did not write the first policy"
 echo "ok: the node named to initialize waited out two 503s, then created the catalog, wrote the first policy and serves"
+# spec 065: the service in the catalog - its issuer read with a ServiceAccount, its client for that one account, whom it
+# acts for, its resource group
+service_written="$({
+	echo "LOAD '$PGEXT';"
+	echo "ATTACH 'host=127.0.0.1 port=$PG_PORT dbname=postgres user=postgres password=pg-e2e' AS pg (TYPE postgres);"
+	echo "SELECT (SELECT kubernetes FROM pg.acl_first.issuers WHERE name = 'cluster'),
+	    (SELECT issuer || ' ' || (requires LIKE '%system:serviceaccount:agents:mcp-server%') FROM pg.acl_first.clients WHERE name = 'mcp'),
+	    (SELECT string_agg(target, ' ' ORDER BY target) FROM pg.acl_first.role_act_for WHERE role = 'mcp'),
+	    (SELECT string_agg(\"group\", ' ') FROM pg.acl_first.role_resource_groups WHERE role = 'mcp');"
+} | "$DUCKDB" -no-agent -unsigned -bail -csv -noheader 2>&1 | tail -1)"
+[ "$service_written" = "true,cluster true,analysts engineers,second" ] ||
+	fail "the first policy's service is not in the catalog: $service_written"
+echo "ok: the first policy holds the service mcp: known by its ServiceAccount, acting for analysts and engineers, in the group second"
 # spec 063: the first policy's desktop client carries its id and flows, so the door advertises it - the Flight door's
 # discover-auth handshake (duckdb-acl spec 064), unauthenticated; the console's client stays token-only, not advertised
 if python3 -c 'import pyarrow.flight' 2>/dev/null; then

@@ -755,6 +755,225 @@ WHERE step = '5 first policy' OR sql LIKE '%acl_use_db(%, true)' OR sql LIKE '--
 ----
 0
 
+# --- spec 065: the cluster's issuer and the services next to the platform --------------------------------------------
+
+statement ok
+CREATE MACRO fp_services() AS '"cluster_issuer": {"name": "cluster", "url": "https://kubernetes.default.svc.cluster.local",
+  "private": true, "audiences": ["api://hugr"]},
+  "services": [{"name": "mcp", "namespace": "agents", "service_account": "mcp-server", "act_for": ["analysts", "data-eng"], "group": "bi-x"},
+    {"name": "rest", "namespace": "apis", "service_account": "rest.v1", "act_for": ["analysts"]}]';
+
+statement ok
+CREATE MACRO fp_with(more) AS fp_doc(replace(fp_ok(), '"administrators"', more || ', "administrators"'));
+
+# after the organisation's clients, before the mappings
+query I
+SELECT sql FROM hugr_node_bootstrap_plan(fp_with(fp_services()), environment := orchestrated_env())
+WHERE step = '5 first policy' AND (sql NOT LIKE '%platform_admin%' OR sql LIKE '%MAP CLAIM%')
+  AND sql NOT LIKE '%"corp" %' AND sql NOT LIKE 'SET %' AND sql NOT LIKE '%CREATE RESOURCE GROUP%';
+----
+ACL ADMIN CREATE ISSUER IF NOT EXISTS "cluster" URL 'https://kubernetes.default.svc.cluster.local' KUBERNETES
+ACL ADMIN CREATE ROLE IF NOT EXISTS "analysts"
+ACL ADMIN CREATE ROLE IF NOT EXISTS "data-eng"
+ACL ADMIN CREATE ROLE IF NOT EXISTS "mcp"
+ACL ADMIN ALTER ROLE "mcp" SET ACT FOR ROLES ("analysts", "data-eng")
+ACL ADMIN GRANT RESOURCE GROUP "bi-x" TO ROLE "mcp"
+ACL ADMIN CREATE CLIENT IF NOT EXISTS "mcp" ISSUER "cluster" AUDIENCES ('api://hugr') REQUIRE (sub = 'system:serviceaccount:agents:mcp-server') ROLES CONSTANT ('mcp')
+ACL ADMIN CREATE ROLE IF NOT EXISTS "rest"
+ACL ADMIN ALTER ROLE "rest" SET ACT FOR ROLES ("analysts")
+ACL ADMIN CREATE CLIENT IF NOT EXISTS "rest" ISSUER "cluster" AUDIENCES ('api://hugr') REQUIRE (sub = 'system:serviceaccount:apis:rest.v1') ROLES CONSTANT ('rest')
+ACL ADMIN MAP CLAIM 'hugr-admins' FROM CLIENT "console" TO ROLE platform_admin
+ACL ADMIN MAP CLAIM 'hugr-admins' FROM CLIENT "dbeaver" TO ROLE platform_admin
+
+# the gate lets the first policy's own two issuers in: a write that stopped between them is completed
+query I
+SELECT count(*) FROM hugr_node_bootstrap_plan(fp_with(fp_services()), environment := orchestrated_env())
+WHERE sql LIKE '-- only while % no issuer but "corp" and "cluster" (acl_issuers())%';
+----
+1
+
+# a public issuer (a managed cluster's) is read as any other
+query I
+SELECT sql FROM hugr_node_bootstrap_plan(fp_with(replace(fp_services(), '"private": true, ', '')), environment := orchestrated_env())
+WHERE sql LIKE '%ISSUER IF NOT EXISTS "cluster"%';
+----
+ACL ADMIN CREATE ISSUER IF NOT EXISTS "cluster" URL 'https://kubernetes.default.svc.cluster.local'
+
+loop pass 0 2
+
+statement ok
+SET GLOBAL acl_allow_anonymous_admin = true;
+
+statement ok
+ACL ADMIN CREATE ISSUER IF NOT EXISTS "cluster" URL 'https://kubernetes.default.svc.cluster.local' KUBERNETES;
+
+statement ok
+ACL ADMIN CREATE ROLE IF NOT EXISTS "analysts";
+
+statement ok
+ACL ADMIN CREATE ROLE IF NOT EXISTS "data-eng";
+
+statement ok
+ACL ADMIN CREATE ROLE IF NOT EXISTS "mcp";
+
+statement ok
+ACL ADMIN ALTER ROLE "mcp" SET ACT FOR ROLES ("analysts", "data-eng");
+
+statement ok
+ACL ADMIN GRANT RESOURCE GROUP "bi-x" TO ROLE "mcp";
+
+statement ok
+ACL ADMIN CREATE CLIENT IF NOT EXISTS "mcp" ISSUER "cluster" AUDIENCES ('api://hugr') REQUIRE (sub = 'system:serviceaccount:agents:mcp-server') ROLES CONSTANT ('mcp');
+
+statement ok
+ACL ADMIN CREATE ROLE IF NOT EXISTS "rest";
+
+statement ok
+ACL ADMIN ALTER ROLE "rest" SET ACT FOR ROLES ("analysts");
+
+statement ok
+ACL ADMIN CREATE CLIENT IF NOT EXISTS "rest" ISSUER "cluster" AUDIENCES ('api://hugr') REQUIRE (sub = 'system:serviceaccount:apis:rest.v1') ROLES CONSTANT ('rest');
+
+statement ok
+SET GLOBAL acl_allow_anonymous_admin = false;
+
+endloop
+
+query II
+SELECT name, kubernetes FROM acl_issuers() ORDER BY name;
+----
+cluster	true
+corp	false
+
+query IIIII
+SELECT name, audiences, requires, roles_constant, flows FROM acl_clients() WHERE issuer = 'cluster' ORDER BY name;
+----
+mcp	["api://hugr"]	[{"path":"sub","op":"eq","values":["system:serviceaccount:agents:mcp-server"]}]	["mcp"]	NULL
+rest	["api://hugr"]	[{"path":"sub","op":"eq","values":["system:serviceaccount:apis:rest.v1"]}]	["rest"]	NULL
+
+query II
+SELECT role, target FROM fp_store.acl.role_act_for ORDER BY ALL;
+----
+mcp	analysts
+mcp	data-eng
+rest	analysts
+
+query II
+SELECT role, "group" FROM acl_role_resource_groups() WHERE role <> 'platform_admin';
+----
+mcp	bi-x
+
+# refusals
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_with(replace(fp_services(), '"name": "cluster"', '"name": "a b"')), environment := orchestrated_env());
+----
+first_policy names a cluster issuer "a b" that is not a plain name
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_with(replace(fp_services(), '"name": "cluster"', '"name": "corp"')), environment := orchestrated_env());
+----
+first_policy names one issuer twice
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_with(replace(fp_services(), 'https://kubernetes.default.svc.cluster.local', 'https://login.example/t/v2.0')), environment := orchestrated_env());
+----
+first_policy names one issuer twice
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_with(replace(fp_services(), 'https://kubernetes', 'http://kubernetes')), environment := orchestrated_env());
+----
+first_policy names a cluster_issuer url that is not an https URL
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_with(replace(fp_services(), '"private": true', '"private": "yes"')), environment := orchestrated_env());
+----
+first_policy has a cluster_issuer whose private is not true or false
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_with(replace(fp_services(), '"audiences": ["api://hugr"]', '"audiences": []')), environment := orchestrated_env());
+----
+first_policy names no cluster_issuer audiences
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_with(replace(fp_services(), '"audiences": ["api://hugr"]', '"audiences": [""]')), environment := orchestrated_env());
+----
+first_policy has a cluster_issuer audience that is not a non-empty string
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_with(replace(fp_services(), '"cluster_issuer"', '"other"')), environment := orchestrated_env());
+----
+first_policy names services without the cluster_issuer
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_with(replace(fp_services(), '"name": "rest"', '"name": "mcp"')), environment := orchestrated_env());
+----
+first_policy names a service twice, or as a client is named
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_with(replace(fp_services(), '"name": "rest"', '"name": "console"')), environment := orchestrated_env());
+----
+first_policy names a service twice, or as a client is named
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_with(replace(fp_services(), '"name": "rest"', '"name": "platform_admin"')), environment := orchestrated_env());
+----
+first_policy names a service platform_admin
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_with(replace(fp_services(), '"name": "rest"', '"name": "analysts"')), environment := orchestrated_env());
+----
+first_policy has a service that acts for a service's role
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_with(replace(fp_services(), '"namespace": "agents"', '"namespace": "agents:x"')), environment := orchestrated_env());
+----
+first_policy has a service whose namespace or service_account is not a Kubernetes name
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_with(replace(fp_services(), '"service_account": "mcp-server"', '"service_account": ""')), environment := orchestrated_env());
+----
+first_policy has a service whose namespace or service_account is not a Kubernetes name
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_with(replace(fp_services(), '"namespace": "apis", "service_account": "rest.v1"', '"namespace": "agents", "service_account": "mcp-server"')), environment := orchestrated_env());
+----
+first_policy names two services for one service_account
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_with(replace(fp_services(), '["analysts", "data-eng"]', '[]')), environment := orchestrated_env());
+----
+first_policy has a service without act_for
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_with(replace(fp_services(), '["analysts", "data-eng"]', '["analysts", "analysts"]')), environment := orchestrated_env());
+----
+first_policy has a service that acts for one role twice
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_with(replace(fp_services(), '["analysts", "data-eng"]', '["platform_admin"]')), environment := orchestrated_env());
+----
+first_policy has a service that acts for platform_admin
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_with(replace(fp_services(), '["analysts", "data-eng"]', '["a b"]')), environment := orchestrated_env());
+----
+first_policy names a role to act for "a b" that is not a plain name
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_with(replace(fp_services(), '"group": "bi-x"', '"group": "nope"')), environment := orchestrated_env());
+----
+first_policy has a service whose group is none of its resource_groups
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_with('"services": "mcp"'), environment := orchestrated_env());
+----
+first_policy has services that are not a list
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(fp_with('"cluster_issuer": {"name": "cluster", "url": "https://k", "audiences": ["a"]}, "services": [{"name": "s0", "namespace": "n", "service_account": "a0", "act_for": ["r"]}, {"name": "s1", "namespace": "n", "service_account": "a1", "act_for": ["r"]}, {"name": "s2", "namespace": "n", "service_account": "a2", "act_for": ["r"]}, {"name": "s3", "namespace": "n", "service_account": "a3", "act_for": ["r"]}, {"name": "s4", "namespace": "n", "service_account": "a4", "act_for": ["r"]}, {"name": "s5", "namespace": "n", "service_account": "a5", "act_for": ["r"]}, {"name": "s6", "namespace": "n", "service_account": "a6", "act_for": ["r"]}, {"name": "s7", "namespace": "n", "service_account": "a7", "act_for": ["r"]}, {"name": "s8", "namespace": "n", "service_account": "a8", "act_for": ["r"]}, {"name": "s9", "namespace": "n", "service_account": "a9", "act_for": ["r"]}, {"name": "s10", "namespace": "n", "service_account": "a10", "act_for": ["r"]}, {"name": "s11", "namespace": "n", "service_account": "a11", "act_for": ["r"]}, {"name": "s12", "namespace": "n", "service_account": "a12", "act_for": ["r"]}, {"name": "s13", "namespace": "n", "service_account": "a13", "act_for": ["r"]}, {"name": "s14", "namespace": "n", "service_account": "a14", "act_for": ["r"]}, {"name": "s15", "namespace": "n", "service_account": "a15", "act_for": ["r"]}, {"name": "s16", "namespace": "n", "service_account": "a16", "act_for": ["r"]}]'), environment := orchestrated_env());
+----
+first_policy names more than 16 services
+
 # refusals, each naming what is wrong
 statement error
 SELECT * FROM hugr_node_bootstrap_plan(fp_doc('[]'), environment := orchestrated_env());

@@ -235,7 +235,11 @@ refused then: the orchestrator's document names them. `HUGR_POD_*` and `HUGR_TEM
     "clients": [{"name": "console", "client_id": "<the console's application id>"},
                 {"name": "desktop", "client_id": "<a desktop application's id>", "flows": ["authcode", "device"]}],
     "administrators": "hugr-admins",
-    "resource_groups": [{"name": "etl", "default": true}, {"name": "bi"}]
+    "resource_groups": [{"name": "etl", "default": true}, {"name": "bi"}],
+    "cluster_issuer": {"name": "cluster", "url": "https://kubernetes.default.svc.cluster.local", "private": true,
+                       "audiences": ["api://hugr"]},
+    "services": [{"name": "mcp", "namespace": "agents", "service_account": "mcp-server",
+                  "act_for": ["analysts", "engineers"], "group": "bi"}]
   }
   ```
 
@@ -253,7 +257,12 @@ refused then: the orchestrator's document names them. `HUGR_POD_*` and `HUGR_TEM
     each resource group (one default), bound to `platform_admin`.
   - The mappings are written last, so a start that stopped part-way is completed by the next one, and a catalog that
     has its policy is never written again.
-  - Every field is required, nothing is named twice, and the node's own group must be among the resource groups.
+  - The services next to the platform (spec 065, both fields optional): `cluster_issuer` is the cluster's ServiceAccount
+    issuer - `private` when only the API server has its keys, which the node then reads with its own mounted token
+    (`KUBERNETES`, duckdb-acl spec 225). Each of `services` (at most 16) gets a role of its name with no grants, the
+    right to act for the users of `act_for` (duckdb-acl spec 223; a role of these the catalog lacks is created, with no
+    grants), its resource group, and a client that accepts that ServiceAccount's tokens and no other's.
+  - Every other field is required, nothing is named twice, and the node's own group must be among the resource groups.
   - `platform_admin` holds `passthrough`: it hands out administration and has `ACL NATIVE`, the break-glass door. Give
     the administrators' claim value to few.
 - **The engine follows the pod.**
