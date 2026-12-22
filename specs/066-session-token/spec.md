@@ -1,6 +1,6 @@
 # Spec 066: the node sends a session's token to tresor as it is
 
-- **Status**: accepted (the owner, 2026-12-22), not implemented
+- **Status**: implemented
 - **Date**: 2026-12-22
 - **Goes with**: tresor spec 063 (`EXCHANGE 'none'`), tresor-server spec 050, hugr-platform spec 033
 
@@ -16,14 +16,18 @@ its users' own secrets are never read.
   users bring to this node. Set, the attach adds `EXCHANGE 'none', EXCHANGE_AUDIENCE '<it>'`; empty, the attach is as
   it was. Read, merged and shown in the plan as the other `HUGR_TRESOR*` settings are.
 - It is an audience, not a secret; it may be in the plan and the log.
-- The pin: tresor with spec 063. duckdb-acl with spec 228, which the azure readers need.
+- The pins: tresor 823ef84 (spec 063); duckdb-acl c103603, which has spec 228 the azure readers need, comes with spec
+  065's.
 
 ## Testing
 
-- The plan with and without the variable; from the environment and from the orchestrator's document.
-- `test/e2e/tresor`: with the variable, the subject token the service receives is the session's own; a secret of the
-  user's is read under a grant `AS USER`.
-- azure in the image: `read_parquet('abfss://…')` with a token the storage refuses answers the storage's refusal.
+- `hugr_node_bootstrap.test`: the plan with and without the audience, from the environment and from the orchestrator's
+  document; the value quoted; the variable refused beside an orchestrator.
+- `test/e2e/tresor`: two nodes on one service. A exchanges the session's token first, B hands it over as it is; on both a
+  person reads a file with a secret of their own, and the node itself does not.
+- Not here: Entra and azure. The scheme was run live on 2026-12-22 with tresor-server's, tresor's and duckdb-acl's
+  branches (a node by client credentials; `abfss://` by path and by mask, a renewed token, the storage's 403). A pod's
+  managed identity is run with hugr-platform spec 033, on AKS.
 
 ## Alternatives considered
 

@@ -7,7 +7,10 @@
 #   2. rotated through A, the running B reads the new material - no restart, no sync of its own;
 #   3. both nodes verify tokens with an issuer whose keys come from the service (duckdb-acl spec 095, FROM SECRET),
 #      and the secret taken away fails that issuer closed on both;
-#   4. the service's SQLite database holds no material in the clear.
+#   4. the service's SQLite database holds no material in the clear;
+#   5. a person's own secret reads a file in their context, never the node's (spec 066): node A exchanges the session's
+#      token for the service first, node B hands it over as it is - the service takes the nodes' audience (tresor-server
+#      spec 050).
 # Needs docker, go, python3, curl, openssl and the hugr_node build (build/release/duckdb, hugr_node linked in). A
 # missing tool or build is a SKIP (exit 0) on a developer's machine; CI asserts the run happened.
 #
@@ -49,7 +52,7 @@ TMP="$(mktemp -d)"
 COMPOSE=(docker compose -p hugr-node-e2e-kc -f "$ROOT/tresor/server/docker-compose.yml")
 cleanup() {
 	exec 3>&- 4>&- || true
-	for pid in "${A_PID:-}" "${B_PID:-}" "${SERVER_PID:-}"; do
+	for pid in "${A_PID:-}" "${B_PID:-}" "${SERVER_PID:-}" "${FILES_PID:-}"; do
 		[ -n "$pid" ] && kill "$pid" 2>/dev/null || true
 	done
 	[ "${KEEP_KEYCLOAK:-0}" = 1 ] || "${COMPOSE[@]}" down >/dev/null 2>&1 || true
@@ -70,7 +73,9 @@ fi
 (cd "$server_src" && GOWORK=off CGO_ENABLED=0 go build -o "$TMP/bin/tresor-server" ./cmd/tresor-server) ||
 	fail "tresor-server did not build"
 sed -e "s/127.0.0.1:18480/127.0.0.1:$KC_PORT/g" -e "s/127.0.0.1:18443/127.0.0.1:$SERVER_PORT/g" \
-	"$server_src/testdata/keycloak/server.yaml" >"$TMP/server.yaml"
+	"$server_src/testdata/keycloak/server.yaml" |
+	awk '{ print } /^    audience: duckdb-secrets$/ { print "    sessions: {audience: acl-node}" }' >"$TMP/server.yaml"
+grep -q 'sessions: {audience: acl-node}' "$TMP/server.yaml" || fail "tresor-server's test configuration has changed"
 
 echo "  Keycloak on 127.0.0.1:$KC_PORT"
 KEYCLOAK_PORT="$KC_PORT" "${COMPOSE[@]}" up -d >/dev/null 2>&1 || fail "Keycloak did not start"
@@ -116,7 +121,7 @@ grep -q '^seeded:1$' "$TMP/seed.log" || {
 
 # --- two nodes, side by side: each a hugr_node process whose stdin is ours (fd 3: A, fd 4: B) ----------------------
 # one statement per line: the ACL prefix is the start of a query, and the CLI reads a line whole
-bootstrap() {
+bootstrap() { # <what act_for_sessions() is called with>
 	cat <<EOF
 CREATE SECRET node_login (TYPE tresor, SCOPE 'tresor:elsewhere', FLOW 'client_credentials', CLIENT_ID 'acl-node', CLIENT_SECRET 'node-secret', ISSUER '$ISSUER');
 ATTACH 'tresor:$HOST' AS node (INSECURE_HTTP true, SECRET node_login);
@@ -124,12 +129,13 @@ ATTACH ':memory:' AS store;
 SELECT acl_use_db('store', 'acl', true);
 SET GLOBAL acl_allow_anonymous_admin = true;
 ACL ADMIN CREATE ISSUER kc FROM SECRET kc_conn IN node AUDIENCES ('acl-node') ROLE CLAIM 'realm_access.roles';
-SELECT changed FROM node.act_for_sessions();
+SELECT changed FROM node.act_for_sessions($1);
 ACL ADMIN CREATE VIRTUAL CATALOG c;
 ACL ADMIN CREATE ROLE secrets_admin;
 ACL ADMIN GRANT CATALOG c TO ROLE secrets_admin WITH (select, secrets) MAIN;
 ACL ADMIN CREATE ROLE analysts;
 ACL ADMIN GRANT CATALOG c TO ROLE analysts WITH (select) MAIN;
+ACL ADMIN GRANT FUNCTION read_text TABLE TO ROLE analysts AS USER;
 EOF
 }
 mkfifo "$TMP/A.in" "$TMP/B.in"
@@ -186,9 +192,11 @@ until_says() {
 	fail "$(echo "node $node answered '$got' for $sql, not '$want', within ${seconds}s" | redact)"
 }
 
-lines=()
-while IFS= read -r line; do lines+=("$line"); done < <(bootstrap)
 for node in A B; do
+	acting=""
+	[ "$node" = A ] || acting="exchange := 'none', exchange_audience := 'acl-node'" # spec 066
+	lines=()
+	while IFS= read -r line; do lines+=("$line"); done < <(bootstrap "$acting")
 	run "$node" "${lines[@]}"
 done
 echo "  two nodes up, each attached to the service and trusting Keycloak through it"
@@ -219,6 +227,58 @@ run A "ACL SESSION '$handle' CREATE OR REPLACE PERSISTENT SECRET shared_s (TYPE 
 until_says 45 B "SELECT tresor_secret_param('shared_s', 'http_proxy')" "VARCHAR proxy-v2"
 echo "ok: rotated through node A, the running node B reads the new material"
 says A "SELECT acl_session_close('$handle')" >/dev/null
+
+# --- 5. a person's own secret, in their context: through an exchange on A, with the session's own token on B ----------
+# the file is given for the bearer of a secret only alice's role may use, and the server says whose request it was
+cat >"$TMP/files.py" <<'PY'
+import http.server, sys
+class Files(http.server.BaseHTTPRequestHandler):
+    def answer(self):
+        body = b"for alice" if self.headers.get("Authorization") == "Bearer hugr-e2e-s3cr3t-alice" else b""
+        self.send_response(200 if body else 403)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command == "GET":
+            self.wfile.write(body)
+    do_GET = do_HEAD = answer
+    def log_message(self, *args):
+        pass
+server = http.server.HTTPServer(("127.0.0.1", 0), Files)
+print(server.server_port, flush=True)
+server.serve_forever()
+PY
+python3 "$TMP/files.py" >"$TMP/files.port" 2>"$TMP/files.log" &
+FILES_PID=$!
+disown "$FILES_PID"
+for _ in $(seq 50); do [ -s "$TMP/files.port" ] && break; sleep 0.1; done
+files="http://127.0.0.1:$(cat "$TMP/files.port")"
+"$DUCKDB" -no-agent -unsigned -csv -noheader >"$TMP/own.log" 2>&1 <<EOF || true
+CREATE SECRET etl (TYPE tresor, SCOPE 'tresor:$HOST', FLOW 'client_credentials', CLIENT_ID 'etl', CLIENT_SECRET 'etl-secret', ISSUER '$ISSUER');
+ATTACH 'tresor:$HOST' AS owner (INSECURE_HTTP true, SECRET etl);
+CREATE PERSISTENT SECRET alice_s IN owner (TYPE http, SCOPE '$files', BEARER_TOKEN 'hugr-e2e-s3cr3t-alice');
+CALL owner.grant_secret('alice_s', 'role:analysts', ['use']);
+SELECT 'own:' || count(*) FROM owner.secrets() WHERE name = 'alice_s';
+EOF
+grep -q '^own:1$' "$TMP/own.log" || {
+	redact <"$TMP/own.log" >&2
+	fail "the operator could not store alice's secret"
+}
+for node in A B; do
+	handle="$(says "$node" "SELECT acl_session_open('$alice')")"
+	[ ${#handle} -eq 32 ] || fail "node $node opened no session for alice"
+	before="$(wc -l <"$TMP/$node.log")"
+	run "$node" "ACL SESSION '$handle' SELECT 'read:' || content FROM read_text('$files/a.txt');"
+	tail -n +"$((before + 1))" "$TMP/$node.log" | grep -q "^read:for alice" ||
+		fail "node $node did not read alice's file with her own secret"
+	# the node itself was granted nothing
+	echo "SELECT 'node:' || content FROM read_text('$files/a.txt');" >&"$(fd_of "$node")"
+	says "$node" "SELECT 1" >/dev/null
+	if grep -q "^node:for alice" "$TMP/$node.log"; then
+		fail "node $node read alice's file as itself"
+	fi
+	says "$node" "SELECT acl_session_close('$handle')" >/dev/null
+done
+echo "ok: a person's own secret reads in their context, by an exchange (A) and by the session's own token (B)"
 
 # --- 4. at rest: the service's database holds no material in the clear --------------------------------------------
 [ -s "$TMP/tresor.db" ] || fail "the service wrote no SQLite database"
