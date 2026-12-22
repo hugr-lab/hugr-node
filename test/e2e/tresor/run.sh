@@ -10,7 +10,10 @@
 #   4. the service's SQLite database holds no material in the clear;
 #   5. a person's own secret reads a file in their context, never the node's (spec 066): node A exchanges the session's
 #      token for the service first, node B hands it over as it is - the service takes the nodes' audience (tresor-server
-#      spec 050).
+#      spec 050);
+#   6. a session longer than its token (spec 067): a Flight client that renews its token keeps the person's secrets on
+#      both nodes, also when it renews after they ended and while a statement runs; a connection that cannot renew
+#      (quack) is told to connect again.
 # Needs docker, go, python3, curl, openssl and the hugr_node build (build/release/duckdb, hugr_node linked in). A
 # missing tool or build is a SKIP (exit 0) on a developer's machine; CI asserts the run happened.
 #
@@ -21,6 +24,9 @@ ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 DUCKDB="${DUCKDB:-$ROOT/build/release/duckdb}"
 KC_PORT="${KEYCLOAK_PORT:-18580}"
 SERVER_PORT="${TRESOR_SERVER_PORT:-18543}"
+FLIGHT_A="${FLIGHT_A_PORT:-18561}"
+FLIGHT_B="${FLIGHT_B_PORT:-18562}"
+QUACK_B="${QUACK_B_PORT:-18563}"
 ISSUER="http://127.0.0.1:$KC_PORT/realms/tresor"
 HOST="127.0.0.1:$SERVER_PORT"
 
@@ -50,7 +56,11 @@ fi
 TMP="$(mktemp -d)"
 # a project of its own: a developer's standing Keycloak (tresor-kc, tresor-kc-test) is left alone
 COMPOSE=(docker compose -p hugr-node-e2e-kc -f "$ROOT/tresor/server/docker-compose.yml")
+kcadm() { "${COMPOSE[@]}" exec -T keycloak /opt/keycloak/bin/kcadm.sh "$@"; }
+door_client="" # set by case 6: the client whose tokens it makes short
+lifetime() { kcadm update "clients/$door_client" -r tresor -s "attributes.\"access.token.lifespan\"=$1" >/dev/null 2>&1; }
 cleanup() {
+	[ -z "$door_client" ] || lifetime "" || true # a Keycloak kept running gives its usual tokens again
 	exec 3>&- 4>&- || true
 	for pid in "${A_PID:-}" "${B_PID:-}" "${SERVER_PID:-}" "${FILES_PID:-}"; do
 		[ -n "$pid" ] && kill "$pid" 2>/dev/null || true
@@ -231,19 +241,21 @@ says A "SELECT acl_session_close('$handle')" >/dev/null
 # --- 5. a person's own secret, in their context: through an exchange on A, with the session's own token on B ----------
 # the file is given for the bearer of a secret only alice's role may use, and the server says whose request it was
 cat >"$TMP/files.py" <<'PY'
-import http.server, sys
+import http.server, sys, time
 class Files(http.server.BaseHTTPRequestHandler):
     def answer(self):
         body = b"for alice" if self.headers.get("Authorization") == "Bearer hugr-e2e-s3cr3t-alice" else b""
         self.send_response(200 if body else 403)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
+        if self.path == "/slow.txt":
+            time.sleep(1.5)  # a statement still running when the session's token is renewed
         if self.command == "GET":
             self.wfile.write(body)
     do_GET = do_HEAD = answer
     def log_message(self, *args):
         pass
-server = http.server.HTTPServer(("127.0.0.1", 0), Files)
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Files)
 print(server.server_port, flush=True)
 server.serve_forever()
 PY
@@ -279,6 +291,59 @@ for node in A B; do
 	says "$node" "SELECT acl_session_close('$handle')" >/dev/null
 done
 echo "ok: a person's own secret reads in their context, by an exchange (A) and by the session's own token (B)"
+
+# --- 6. a session longer than its token: 15 s tokens, a Flight client on each node, a quack client on B ---------------
+if python3 -c 'import pyarrow.flight' 2>/dev/null; then
+	kcadm config credentials --server http://127.0.0.1:8080 --realm master --user admin --password admin >/dev/null 2>&1 ||
+		fail "no admin session at Keycloak"
+	door_client="$(kcadm get clients -r tresor -q clientId=acl-door --fields id --format csv --noquotes | tr -d '\r')"
+	lifetime 15 || fail "Keycloak did not take the tokens' lifetime"
+	run A "SET GLOBAL acl_allow_anonymous_admin = false;" "SELECT acl_flight_serve('grpc://127.0.0.1:$FLIGHT_A');"
+	run B "SET GLOBAL acl_allow_anonymous_admin = false;" "SELECT acl_flight_serve('grpc://127.0.0.1:$FLIGHT_B');" \
+		"SELECT acl_quack_serve('quack:localhost:$QUACK_B', 'e2e-server-token');"
+	pids=()
+	for node in A B; do
+		port="$([ "$node" = A ] && echo "$FLIGHT_A" || echo "$FLIGHT_B")"
+		python3 "$ROOT/test/e2e/tresor/renewed_client.py" "grpc://127.0.0.1:$port" \
+			"$ISSUER/protocol/openid-connect/token" "$files" >"$TMP/renewed.$node" 2>&1 &
+		pids+=($!)
+	done
+	# the quack client: one connection, its token sent once
+	short="$(token alice)"
+	own="SELECT * FROM quack_query_by_name('b', 'SELECT content FROM read_text(''$files/q.txt'')');"
+	{
+		echo "INSTALL quack; LOAD quack;"
+		echo "ATTACH 'quack:localhost:$QUACK_B' AS b (TYPE quack, TOKEN '$short');"
+		echo "$own"
+		sleep 17
+		echo "$own"
+	} | "$DUCKDB" -no-agent -unsigned -csv -noheader >"$TMP/renewed.quack" 2>&1 || true
+	for pid in "${pids[@]}"; do wait "$pid" || true; done
+	said() { # <file> <step> <pattern>
+		grep -Eq "^$2 $3" "$TMP/renewed.$1" || {
+			redact <"$TMP/renewed.$1" >&2
+			fail "a session longer than its token, $1: '$2' is not '$3'"
+		}
+	}
+	over="this acl session's delegation grant has expired - connect again"
+	for node in A B; do
+		said "$node" first 'for alice$'
+		said "$node" goes-on '1$'
+		said "$node" ended "refused: .*$over"
+		said "$node" revived 'for alice$'
+		said "$node" kept 'for alice$'
+		said "$node" across 'for alice,for alice$'
+		said "$node" after 'for alice$'
+		said "$node" one-session 'True$'
+	done
+	grep -q '^for alice' "$TMP/renewed.quack" && grep -q "$over" "$TMP/renewed.quack" || {
+		redact <"$TMP/renewed.quack" >&2
+		fail "a quack connection past its token: not read before, or not told to connect again after"
+	}
+	echo "ok: a session longer than its token keeps the person's secrets as its client renews; without it, it is told"
+else
+	echo "note: pyarrow is not installed - a session longer than its token is not checked"
+fi
 
 # --- 4. at rest: the service's database holds no material in the clear --------------------------------------------
 [ -s "$TMP/tresor.db" ] || fail "the service wrote no SQLite database"
