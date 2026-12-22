@@ -1,6 +1,6 @@
 # Spec 066: the node sends a session's token to tresor as it is
 
-- **Status**: draft
+- **Status**: accepted (the owner, 2026-12-22), not implemented
 - **Date**: 2026-12-22
 - **Goes with**: tresor spec 063 (`EXCHANGE 'none'`), tresor-server spec 050, hugr-platform spec 033
 
