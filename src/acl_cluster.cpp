@@ -2508,6 +2508,27 @@ vector<GroupSourceRow> GroupSources(PolicyStore &store, const string &only_group
 	                         " WHERE \"kind\" = 'source' ORDER BY \"pos\"")) {
 		profile_sources.emplace_back(row[0].ToString(), row[1].ToString());
 	}
+	if (!only_role.empty()) {
+		// spec 070: one role's note - what that role reaches, asked for it alone (duckdb-acl spec 231), never every
+		// role's rights on every object
+		vector<string> names;
+		for (auto &source : profile_sources) {
+			readers[source.second]; // known: nobody
+			names.push_back(Quoted(source.second));
+		}
+		if (!names.empty()) {
+			Connection con(*db);
+			auto result = con.Query("SELECT source FROM acl_reached_sources([" + Quoted(only_role) + "], [" +
+			                        StringUtil::Join(names, ", ") + "])");
+			if (result->HasError()) {
+				result->ThrowError("acl_cluster_group_sources: ");
+			}
+			ResultRows rows(*result);
+			for (idx_t r = 0; r < rows.Count(); r++) {
+				readers[rows.GetValue(0, r).ToString()] = {only_role};
+			}
+		}
+	}
 	// what a source loads through, as group g's nodes read it: its own item of that name, else the cluster's
 	auto dependencies = [&](const string &group, const string &name) {
 		auto own = rows_of("SELECT 1 FROM " + catalog.Tbl("cluster_items") + " WHERE \"kind\" = 'source' AND " +
