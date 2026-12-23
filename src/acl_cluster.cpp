@@ -2227,6 +2227,65 @@ std::set<string> GroupRoles(CatalogBackend &catalog, const string &group) {
 	return roles;
 }
 
+//! spec 071: a script's text names `alias` as a word, any case - a table's qualifier, a function's argument, a literal.
+//! Over-reading holds a source for nothing; a source missed would fail the script
+bool ScriptNames(const string &sql, const string &alias) {
+	auto text = StringUtil::Lower(sql);
+	auto name = StringUtil::Lower(alias);
+	auto part_of_word = [&](idx_t at) {
+		return at < text.size() && (StringUtil::CharacterIsAlphaNumeric(text[at]) || text[at] == '_');
+	};
+	for (auto at = text.find(name); !name.empty() && at != string::npos; at = text.find(name, at + 1)) {
+		if (!(at > 0 && part_of_word(at - 1)) && !part_of_word(at + name.size())) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! spec 071: what the boot's scripts (spec 047) need of the sources: one that runs once all are attached, or for a
+//! session, needs those it names held; one that follows a source needs those it names attached whenever that source is
+//! - as if it depended on them, unless they depend on it already
+void AddScriptNeeds(vector<PolicyStore::ClusterItem> &items, std::set<string> &wanted) {
+	std::function<bool(const string &, const string &)> depends = [&](const string &from, const string &on) {
+		if (StringUtil::CIEquals(from, on)) {
+			return true;
+		}
+		for (auto &item : items) {
+			if (item.kind == "source" && StringUtil::CIEquals(item.name, from)) {
+				for (auto &dependency : item.depends_on) {
+					if (depends(dependency, on)) {
+						return true;
+					}
+				}
+			}
+		}
+		return false;
+	};
+	for (idx_t i = 0; i < items.size(); i++) {
+		if (items[i].kind != "script") {
+			continue;
+		}
+		auto sql = ClusterScriptField(items[i], "sql");
+		auto followed = ClusterScriptField(items[i], "source");
+		for (auto &named : items) {
+			if (named.kind != "source" || !ScriptNames(sql, named.name)) {
+				continue;
+			}
+			if (ClusterScriptField(items[i], "place") != "after_source") {
+				wanted.insert(StringUtil::Lower(named.name));
+				continue;
+			}
+			for (auto &source : items) {
+				if (source.kind == "source" && StringUtil::CIEquals(source.name, followed) &&
+				    !depends(named.name, followed)) {
+					source.depends_on.push_back(named.name);
+				}
+			}
+		}
+	}
+}
+
 //! spec 071: which of `sources` (lowercased) the roles of `group` reach: the kept answer, what the policy changed since
 //! asked again. A policy that cannot be asked leaves what is kept, and everything is asked at the next look
 std::set<string> GrantedSources(PolicyStore &store, const string &group, const std::set<string> &sources) {
@@ -2352,6 +2411,7 @@ vector<PolicyStore::ClusterItem> PolicyStore::ClusterEffective() {
 			}
 		}
 		auto wanted = GrantedSources(*this, group, names);
+		AddScriptNeeds(out, wanted);
 		std::function<void(const string &)> want = [&](const string &name) {
 			for (auto &item : out) {
 				if (item.kind != "source" || !StringUtil::CIEquals(item.name, name)) {

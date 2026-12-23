@@ -130,6 +130,14 @@ them every source again.
   - **After a revoke** the source goes about a minute after the tick that sees it, once no statement and no open
     transaction uses it. A node detaches a source with a plain `DETACH`; a script that ran after its attach is not
     undone, and runs again at the next attach.
+  - **Scripts count as a need.** A source that an `AFTER SOURCES` or `ON SESSION` script of the profile names is held as
+    a granted one. What an `AFTER SOURCE x` script names is attached before `x`, whenever `x` is. A name is any word of
+    the script's text equal to the alias. A session or call script of a role or a resource group is not read this way.
+  - **An `AFTER SOURCE` script runs at every attach**, so more than once in a node's life: write it to be repeated
+    (`CREATE OR REPLACE`, `IF NOT EXISTS`).
+  - **Caches.** acl's own describe the policy, not the source, and stay. A detached source loses what its extension
+    kept of it (the tables' metadata), which is read again at the next attach. A granted source is not detached, so it
+    keeps that.
   - **`GRANTED LAZY [IDLE '30 min']`** attaches the granted sources on demand too, as `ALL LAZY` does for all.
   - **The node is not partial**: it writes the policy.
   - **What the grants do not show** is not held: a physical function that reads a source, a `GRANT SOURCE`, a physical

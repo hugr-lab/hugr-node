@@ -56,6 +56,15 @@ then have been created over it anywhere, had every group been on `GRANTED`.)
 **A source that becomes granted** while it is not attached stays attachable on demand until the tick attaches it, so no
 statement falls between the two.
 
+**The boot's scripts** (spec 047; the owner's question, 2026-12-23). `AFTER SOURCES` runs once, at the start, and stops the
+node when it fails: a source it reads must be there whatever the grants say. So a source named in an `AFTER SOURCES` or
+`ON SESSION` script is needed as a granted one, and what an `AFTER SOURCE x` script names is attached with `x`, as if
+`x` depended on it. The script's text is searched for the alias as a word; a false hit holds a source for nothing.
+
+**Caches.** acl's (`acl_object_chunk` and the others) are keyed by the policy's version and hold no fact of a source: a
+detach leaves them right. The source's own metadata lives in its extension's attachment and goes with it: a table
+changed while the source was detached is read as it is now. A granted source stays attached, so its cache stays warm.
+
 **Where it is computed**: `ClusterEffective`, which the start, the tick and the drift already read. The node asks
 `acl_reached_sources(the group's roles, the profile's sources)` once, at the start, and keeps the answer: per source,
 the role, the catalog and the object that prove it is needed. 20,000 objects and 2,000 roles: 47 ms.

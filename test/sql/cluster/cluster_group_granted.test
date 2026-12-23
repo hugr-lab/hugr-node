@@ -500,6 +500,115 @@ crm	if needed
 lean	if needed
 sales	if needed
 
+# --- the boot's scripts need sources too (spec 047): once all are attached, those it names are held
+
+statement ok
+ACL ADMIN CLUSTER ADD SCRIPT 10_all AFTER SOURCES AS 'SELECT count(*) FROM Crm.main.t; SELECT ''my_archive''';
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' ELSE 'if needed' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	if needed
+base	if needed
+crm	ahead
+lean	if needed
+sales	if needed
+
+statement ok
+ACL ADMIN CLUSTER DROP SCRIPT 10_all;
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' ELSE 'if needed' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	if needed
+base	if needed
+crm	if needed
+lean	if needed
+sales	if needed
+
+# a source's own script: what it names comes with that source, at an attach on demand as well
+
+statement ok
+ACL ADMIN CLUSTER ADD SCRIPT 20_crm AFTER SOURCE crm AS 'CREATE OR REPLACE TABLE lean.main.seen AS SELECT a FROM archive.main.t';
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' ELSE 'if needed' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	if needed
+base	if needed
+crm	if needed
+lean	if needed
+sales	if needed
+
+statement ok
+DETACH DATABASE IF EXISTS crm;
+
+statement ok
+DETACH DATABASE IF EXISTS lean;
+
+statement ok
+DETACH DATABASE IF EXISTS base;
+
+statement ok
+DETACH DATABASE IF EXISTS archive;
+
+query I
+ACL ROLE 'analyst' SELECT 1;
+----
+1
+
+statement ok
+ACL ADMIN GRANT CATALOG d TO ROLE second WITH (select) MAIN;
+
+statement ok
+DETACH DATABASE IF EXISTS crm;
+
+statement ok
+DETACH DATABASE IF EXISTS lean;
+
+statement ok
+DETACH DATABASE IF EXISTS base;
+
+statement ok
+DETACH DATABASE IF EXISTS archive;
+
+query I
+ACL ROLE 'second' SELECT a FROM d.crm;
+----
+1
+
+query I
+SELECT a FROM lean.main.seen;
+----
+1
+
+statement ok
+ACL ADMIN GRANT RESOURCE GROUP web TO ROLE second;
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' ELSE 'if needed' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	ahead
+base	ahead
+crm	ahead
+lean	ahead
+sales	if needed
+
+statement ok
+ACL ADMIN REVOKE CATALOG d FROM ROLE second;
+
+statement ok
+ACL ADMIN CLUSTER DROP SCRIPT 20_crm;
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' ELSE 'if needed' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	if needed
+base	if needed
+crm	if needed
+lean	if needed
+sales	if needed
+
 # --- a grant's note says nothing for such a group; what the group's roles reach is listed
 
 query I
