@@ -43,6 +43,9 @@ bool ClusterSourceLazy(const PolicyStore::ClusterItem &item, int64_t &idle_secon
 //! trait's attach on demand (duckdb-acl spec 177); the tick's idle detach - what it detached
 void RefreshLazySources(DatabaseInstance &db, const vector<PolicyStore::ClusterItem> &items);
 vector<string> LazySourceAliases(DatabaseInstance &db);
+//! spec 072: a source that did not attach, lazy or not, is on demand until it does: a statement that reads it attaches
+//! it, or is refused as a lazy one's reader is
+void KeepSourceOnDemand(DatabaseInstance &db, const PolicyStore::ClusterItem &item);
 //! a source the profile drops: out of the registry before its DETACH, so no statement attaches it again meanwhile
 void ForgetLazySource(DatabaseInstance &db, const string &alias);
 void AttachLazySource(DatabaseInstance &db, const string &alias);

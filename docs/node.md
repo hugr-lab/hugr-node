@@ -194,6 +194,18 @@ tresor whose SCOPE is the control plane's URL. The control plane answers with po
 8. **Serve.** The doors open last, so a TCP probe on the Flight port is the readiness probe.
 
 The first failing step stops the bootstrap. The error names the step, no port opens, and the process exits non-zero.
+
+A source of the profile that does not attach is the exception (spec 072): the node serves without it. The log says `step
+6 profile: source <alias> not attached (<class>) - retried by the tick`, and the heartbeat lists it as pending, class
+`error`. The tick tries it again after 10 s, doubling, at most 5 minutes. A statement that reads it attaches it too, or
+is refused with `acl: a source this statement reads could not be attached (<class>)`. A source that `DEPENDS ON` it waits
+with it, and the scripts after it run once it attaches.
+
+- **A server that does not answer.** The start script sets `PGCONNECT_TIMEOUT` to 10 seconds, unless the pod's
+  environment has it. A `connect_timeout` in the source's own secret or connection string wins.
+- **A node that was killed** leaves its connections open at a PostgreSQL server until the server notices, two hours by
+  default. Give a server that nodes read a short `tcp_keepalives_idle` and a `max_connections` for all the group's nodes:
+  each source keeps a pool of its own on every node (`pg_pool_max_connections`).
 `hugr_node_bootstrap_plan('<document>')` shows the statements a document would run, and `hugr_node_profile_statements()`
 shows the ones that apply this node's profile - both run nothing.
 
