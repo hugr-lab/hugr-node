@@ -510,6 +510,10 @@ struct LazySource {
 	int64_t idle_seconds = 0;
 	mutex attach_lock;
 	std::chrono::steady_clock::time_point last_use; // under attach_lock
+	//! spec 072: the last attach's error class and its time ('' once one held), under attach_lock: whoever waited for
+	//! that attach gets its answer
+	string failed;
+	std::chrono::steady_clock::time_point failed_at;
 };
 
 //! spec 035 stage 2: the node's lazy sources, from its effective profile - per instance, in its object cache
@@ -682,6 +686,18 @@ void RefreshLazySources(DatabaseInstance &db, const vector<PolicyStore::ClusterI
 	lazy->sources = std::move(next);
 }
 
+void KeepSourceOnDemand(DatabaseInstance &db, const PolicyStore::ClusterItem &item) {
+	auto lazy = LazySourcesOf(db);
+	lock_guard<mutex> guard(lazy->lock);
+	auto &source = lazy->sources[StringUtil::Lower(item.name)];
+	if (!source) {
+		source = make_shared_ptr<LazySource>();
+		source->last_use = std::chrono::steady_clock::now();
+		source->idle_seconds = 0;
+	}
+	source->item = item;
+}
+
 void ForgetLazySource(DatabaseInstance &db, const string &alias) {
 	auto lazy = LazySourcesOf(db);
 	lock_guard<mutex> guard(lazy->lock);
@@ -724,11 +740,17 @@ void AttachLazySource(DatabaseInstance &db, const string &alias) {
 	if (!source) {
 		return; // the profile no longer keeps it lazy: nothing of ours
 	}
+	auto asked = std::chrono::steady_clock::now();
 	lock_guard<mutex> attach(source->attach_lock);
 	source->last_use = std::chrono::steady_clock::now();
 	if (DatabaseManager::Get(db).GetDatabase(Identifier(item.name))) {
 		return;
 	}
+	if (!source->failed.empty() && asked < source->failed_at) {
+		// spec 072: it waited on an attach that failed - the same answer, not another wait for a dead server's timeout
+		throw InvalidInputException("acl: a source this statement reads could not be attached (%s)", source->failed);
+	}
+	source->failed.clear();
 	// spec 071: a source no role is granted is on demand whatever it depends on - that first (no cycle: refused where
 	// it is written)
 	for (auto &dependency : item.depends_on) {
@@ -750,6 +772,8 @@ void AttachLazySource(DatabaseInstance &db, const string &alias) {
 			fprintf(stderr, "hugr_node: lazy source %s could not be attached (%s)\n", item.name.c_str(),
 			        error_class.c_str());
 			fflush(stderr);
+			source->failed = error_class;
+			source->failed_at = std::chrono::steady_clock::now();
 			throw InvalidInputException("acl: a source this statement reads could not be attached (%s)", error_class);
 		}
 	}

@@ -1149,6 +1149,17 @@ if [ -n "$LAZY_ADBC" ]; then
 	[[ "$got" != *ERROR* ]] || fail "the session script was not dropped: $got"
 	echo "ok: on a locked node a session script sets operator_memory_limit, and the client cannot"
 fi
+# spec 072: two sources of the profile that are away while node b starts (their folder is moved): it serves without them
+if [ -n "$LAZY_ADBC" ]; then
+	mkdir "$TMP/away"
+	for n in 1 2; do "$DUCKDB" -no-agent "$TMP/away/s$n.duckdb" -c "CREATE TABLE t AS SELECT $n AS v" >/dev/null; done
+	got="$(admin_sql "$FLIGHT_A_PORT" "CLUSTER ATTACH '$TMP/away/s1.duckdb' AS e2e_away1 (TYPE duckdb, READ_ONLY)" \
+		"CLUSTER ATTACH '$TMP/away/s2.duckdb' AS e2e_away2 (TYPE duckdb, READ_ONLY)" \
+		"CREATE VIRTUAL CATALOG aw" "CREATE VIRTUAL TABLE aw.t AS e2e_away1.main.t" \
+		"GRANT CATALOG aw TO ROLE platform_admin WITH (select)")"
+	[[ "$got" != *ERROR* ]] || fail "the sources that go away were not written on node a: $got"
+	mv "$TMP/away" "$TMP/away-gone"
+fi
 # node b named in its turn - the first preparer's Lease lapsed (hugr-platform spec 026): it finishes what the first
 # left, and finds the catalog made and the policy written
 first_overlay initialize
@@ -1163,6 +1174,29 @@ grep -q 'step 5 first policy: the catalog holds its policy - nothing written' "$
 	! grep -q 'first policy: written\|step 5 first policy: ok' "$TMP/node-b-first.log" ||
 	fail "the second node, named after the first, wrote the first policy again"
 echo "ok: the second node, named after the first, found the first policy and wrote nothing"
+
+if [ -n "$LAZY_ADBC" ]; then
+	for n in 1 2; do
+		grep -q "step 6 profile: source e2e_away$n not attached (.*) - retried by the tick" "$TMP/node-b-first.log" ||
+			fail "node b did not say it starts without e2e_away$n"
+	done
+	away_beat() { [ "$(beat hugr-node-e2e-b 'sorted(p["name"] for p in b["config"]["pending"] if p["class"] == "error" and "did not attach" in p["error"])')" = "['e2e_away1', 'e2e_away2']" ]; }
+	wait_for 20 away_beat || fail "node b does not report the sources it serves without: $(beat hugr-node-e2e-b 'b["config"]')"
+	[ "$(beat hugr-node-e2e-b 'b["config"]["needs_restart"]')" = False ] || fail "a source that is away asks for a restart"
+	got="$(admin_sql "$FLIGHT_B_PORT" "SELECT v FROM aw.t" "SELECT 6 * 7")"
+	[[ "$got" == *"a source this statement reads could not be attached"*$'\n'42 && "$got" != *e2e_away* ]] ||
+		fail "a read of a source that is away, and another statement, on node b: $got"
+	mv "$TMP/away-gone" "$TMP/away"
+	got="$(admin_sql "$FLIGHT_B_PORT" "SELECT v FROM aw.t")"
+	[ "$got" = 1 ] || fail "a statement did not attach the source once it was back: $got"
+	came_back() { grep -q "tick: source e2e_away2 applied" "$TMP/node-b-first.log" &&
+		[ "$(beat hugr-node-e2e-b '[p["name"] for p in b["config"]["pending"]]')" = "[]" ]; }
+	wait_for 90 came_back || fail "node b's tick did not attach the source once it was back: $(beat hugr-node-e2e-b 'b["config"]')"
+	got="$(admin_sql "$FLIGHT_A_PORT" "DROP VIRTUAL CATALOG aw CASCADE" "CLUSTER DETACH e2e_away1 CASCADE FORCE" \
+		"CLUSTER DETACH e2e_away2 CASCADE FORCE")"
+	[[ "$got" != *ERROR* ]] || fail "the sources that were away were not dropped: $got"
+	echo "ok: a node starts without a source that does not attach and reports it; its reader is refused, others are not; back, a statement or the tick attaches it"
+fi
 
 # the administrators' token from the console's client is the platform's administrator; from another application, no one
 as_principal() { # <azp> <sql>: an operator's process on the catalog, the statement under the token

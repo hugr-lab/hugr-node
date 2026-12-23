@@ -1889,6 +1889,8 @@ struct TickState {
 		std::chrono::steady_clock::time_point next_try;
 		int64_t backoff_s = 0;
 		string why;
+		//! spec 072: it did not attach (or what it loads through did not): a statement that reads it attaches it too
+		bool unattached = false;
 	};
 	std::map<string, Held> held;
 	//! spec 047: AFTER SOURCES scripts that failed with RETRY: tried again at `next_try` until they pass
@@ -2034,7 +2036,9 @@ void Converge(DatabaseInstance &db, acl::PolicyStore &store, const AgentEnvironm
 	// spec 047: a hold or a retry the profile no longer backs goes - the source or its scripts changed or left, the
 	// script changed or left - and the item is then applied as the profile has it now
 	for (auto it = state.held.begin(); it != state.held.end();) {
-		it = HoldSignature(items, it->first) == it->second.spec ? std::next(it) : state.held.erase(it);
+		// spec 072: one that did not attach is held no more once a statement attached it
+		bool attached = it->second.unattached && DatabaseManager::Get(db).GetDatabase(Identifier(it->first));
+		it = !attached && HoldSignature(items, it->first) == it->second.spec ? std::next(it) : state.held.erase(it);
 	}
 	for (auto it = state.scripts_retry.begin(); it != state.scripts_retry.end();) {
 		it = ScriptStill(items, it->first, it->second.spec) ? std::next(it) : state.scripts_retry.erase(it);
@@ -2056,6 +2060,20 @@ void Converge(DatabaseInstance &db, acl::PolicyStore &store, const AgentEnvironm
 		}
 		auto error = ApplyHot(db, item, env.pod);
 		if (!error.empty()) {
+			if (item.kind == "source") {
+				acl::KeepSourceOnDemand(db, item);
+				auto held = state.held.find(StringUtil::Lower(item.name));
+				if (held != state.held.end()) {
+					// spec 072: the boot's or a retry's - reported, and tried again later each time
+					Backoff(held->second);
+					held->second.unattached = true;
+					held->second.why = "it did not attach (" + error + ")";
+					decision.pending.push_back({item.kind, item.name, "error", held->second.why});
+					Log("tick: source " + item.name + " not attached (" + error + ") - tried again in " +
+					    std::to_string(held->second.backoff_s) + " s");
+					continue;
+				}
+			}
 			// listed, and the rest still apply
 			decision.pending.push_back({item.kind, item.name, "hot", error});
 			hot_failed = true;
@@ -2079,6 +2097,7 @@ void Converge(DatabaseInstance &db, acl::PolicyStore &store, const AgentEnvironm
 				auto &held = state.held[StringUtil::Lower(item.name)];
 				held.spec = HoldSignature(items, item.name);
 				held.retry = failure.policy == "retry";
+				held.unattached = false;
 				held.why = why;
 				if (held.retry) {
 					Backoff(held);
@@ -2529,6 +2548,10 @@ string RunPragma(ClientContext &context, const FunctionParameters &parameters) {
 					    own.next_try = held->second.next_try;
 					    own.why = "it depends on " + dependency + ", held: " + held->second.why;
 					    own.spec = HoldSignature(effective, item.name);
+					    own.unattached = held->second.unattached;
+					    if (own.unattached) {
+						    acl::KeepSourceOnDemand(db, item);
+					    }
 					    Log("step 6 profile: source " + item.name + " not attached - " + own.why);
 					    return;
 				    }
@@ -2538,6 +2561,27 @@ string RunPragma(ClientContext &context, const FunctionParameters &parameters) {
 			    // spec 056: the orchestrator ensures it in the store first; the node installs FROM platform
 			    EnsureStep(platform, "6 profile: extension " + item.name, ProfileEnsureRequest(item));
 		    }
+		    int64_t idle_seconds = 0;
+		    if (item.kind == "source" && !acl::ClusterSourceLazy(item, idle_seconds)) {
+			    // spec 072: a source that does not attach is not the node's end - it serves the others, and the tick
+			    // and the statements that read it try again. The class only: the error may carry a connection string
+			    auto error = ApplyHot(db, item, env.pod);
+			    if (!error.empty()) {
+				    auto &own = tick.held[StringUtil::Lower(item.name)];
+				    own.spec = HoldSignature(effective, item.name);
+				    own.retry = true;
+				    own.unattached = true;
+				    own.why = "it did not attach (" + error + ")";
+				    Backoff(own);
+				    acl::KeepSourceOnDemand(db, item);
+				    Log("step 6 profile: source " + item.name + " not attached (" + error + ") - retried by the tick");
+				    return;
+			    }
+			    Log("step 6 profile: source " + item.name + ": ok");
+			    attached.insert(StringUtil::Lower(item.name));
+			    take(item);
+			    return;
+		    }
 		    bool cut = false;
 		    for (auto &sql : ProfileItemStatements(item, env.pod, cut)) {
 			    RunStep(db, "6 profile: " + item.kind + " " + item.name, sql);
@@ -2545,12 +2589,8 @@ string RunPragma(ClientContext &context, const FunctionParameters &parameters) {
 		    if (cut) {
 			    Log("step 6 profile: " + item.name + " cut to the pod's ceiling");
 		    }
-		    int64_t idle_seconds = 0;
-		    if (acl::ClusterSourceLazy(item, idle_seconds)) {
-			    return; // not attached here: the node takes it when a statement attaches it (its applied-here note)
-		    }
 		    if (item.kind == "source") {
-			    attached.insert(StringUtil::Lower(item.name));
+			    return; // lazy: the node takes it when a statement attaches it (its applied-here note)
 		    }
 		    take(item);
 	    },

@@ -14,6 +14,10 @@
 # A new httpfs, hugr_node or key is a new start: duckdb cannot reload an extension it loaded.
 set -eu
 
+# spec 072: libpq waits for a server that does not answer as long as TCP does, about two minutes, and a node attaches its
+# sources one after another. Set it for another limit; a secret's own connect_timeout wins
+export PGCONNECT_TIMEOUT="${PGCONNECT_TIMEOUT:-10}"
+
 # spec 055's start is gone: a node given its variables refuses, so a stale pod template is not half-read
 for stale in HUGR_BOOT_DIR HUGR_REPOSITORIES HUGR_NODE_REPOSITORY HUGR_NODE_VERSION HUGR_HTTPFS_VERSION; do
 	if eval "[ -n \"\${$stale+set}\" ]"; then
