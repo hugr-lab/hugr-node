@@ -1036,9 +1036,22 @@ vector<PlanStep> CatalogExtensionSteps(const AgentEnvironment &env, const Bootst
 	return steps;
 }
 
+//! spec 073: a node that dies with no goodbye (its machine lost, its pod killed) may hold a policy write open;
+//! PostgreSQL keeps the lock until it finds the connection dead - two hours by default - and every node's policy write
+//! waits on it. The node asks the server, for its own sessions, to find that out within half a minute. A path that
+//! carries options of its own, or is a URI, is the operator's as written
+string CatalogPathOf(const BootstrapDocument &doc) {
+	auto &path = doc.catalog_path;
+	if (doc.catalog_type != "postgres" || StringUtil::Contains(path, "options") || StringUtil::Contains(path, "://")) {
+		return path;
+	}
+	return path + (path.empty() ? "" : " ") +
+	       "options='-c tcp_keepalives_idle=10 -c tcp_keepalives_interval=5 -c tcp_keepalives_count=3'";
+}
+
 vector<PlanStep> CatalogAttachSteps(const BootstrapDocument &doc) {
 	vector<PlanStep> steps;
-	steps.push_back({"5 policy catalog", "ATTACH " + Quoted(doc.catalog_path) + " AS " + POLICY_ALIAS + " (TYPE " +
+	steps.push_back({"5 policy catalog", "ATTACH " + Quoted(CatalogPathOf(doc)) + " AS " + POLICY_ALIAS + " (TYPE " +
 	                                         (doc.catalog_type.empty() ? string(CATALOG_TYPE_NOTE) : doc.catalog_type) +
 	                                         ", SECRET " + Ident(doc.catalog_secret) + ")"});
 	if (!doc.node_group.empty()) {
