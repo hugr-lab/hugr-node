@@ -1,0 +1,93 @@
+# Spec 071: a group's nodes hold the sources its roles are granted
+
+- **Status**: draft
+- **Date**: 2026-12-23
+- **Author**: Claude, from the owner's idea of 2026-12-23
+- **Amends**: spec 035 (a group's source set: "the set is never updated by itself")
+- **Needs**: duckdb-acl spec 231 (`acl_reached_sources`)
+
+## Summary
+
+A node should keep no more sources attached than the roles of its resource group need by their grants. A group can say
+so: `CLUSTER SET SOURCES GRANTED IN GROUP g`. Its nodes attach the sources those roles reach, follow the grants as they
+change, and attach any other source only for as long as a statement needs it.
+
+## Problem
+
+Each attached source costs memory and connections. Today a group has three choices, and none of them is the owner's:
+
+| The group's set | What its nodes hold | What is wrong |
+|---|---|---|
+| none | every source, except those marked `LAZY` | sources nobody in the group may read |
+| a list | the list | kept by hand: a source no role reads any more stays, a new grant's is missing; the node writes no policy |
+| `ALL LAZY` | what was read lately | the first read of every source waits for its attach, and listings show no live columns |
+
+## Design
+
+```sql
+CLUSTER SET SOURCES GRANTED IN GROUP g;                       -- attached ahead, as each source is marked
+CLUSTER SET SOURCES GRANTED LAZY [IDLE '30 min'] IN GROUP g;  -- the granted ones on demand too
+```
+
+**The group's roles** are those bound to it, and for the default group also every role with a grant that is bound to
+none (spec 035 stage 3's rule).
+
+**What a node of the group does with each source of the profile:**
+
+| The source | Not marked `LAZY` | Marked `LAZY`, or the set is |
+|---|---|---|
+| a role of the group reaches it | attached at the start and by the tick | on the first read, detached after its `IDLE` |
+| a reached source `DEPENDS ON` it | attached, before the one that needs it | does not occur (a chain is never lazy) |
+| the secrets service (`TYPE tresor`) | always attached | does not occur |
+| nobody of the group reaches it | on demand, detached after 1 minute without a read | the same |
+
+So an ordinary source nobody may read is treated as a lazy one. This is what keeps the mode simple and safe:
+
+- **A new grant works at once.** The next statement of the role attaches the source if the tick has not done so yet.
+- **A revoke lets the source go**: after the tick that sees it, once no statement or transaction holds it.
+- **The node can still write the policy** (it is not a partial node): the probe of a grant or a check attaches what it
+  needs, and the source goes a minute later.
+
+**An unreached source of a chain** cannot be attached alone, so the node does not attach it; a policy write that needs
+it is refused there and names the source.
+
+**Where it is computed**: `ClusterEffective`, which the start, the tick and the drift already read, asks
+`acl_reached_sources(the group's roles, the profile's sources)`. The answer is kept with the policy version it was read
+at, so a tick with no policy change asks nothing. 20,000 objects and 2,000 roles: 47 ms.
+
+**The worst case** is a source whose objects every role of a big group is denied one by one while they hold the
+catalog: each role is asked for every name (0.2 s a role at 20,000 names). Roles with no grant of their own below the
+catalog get one answer for each distinct set of capabilities, so only roles with object or schema grants are asked one
+by one. To be measured with 2,000 such roles before this is called done.
+
+**The note on a grant** says nothing for such a group: its nodes attach the source by themselves.
+`acl_cluster_group_sources(g)` shows what the group holds and for which roles.
+
+## Enforcement & security
+
+- Nothing is opened: what a principal reads is still decided by the policy, and an attach follows that decision.
+- A source is never detached under a statement or an open transaction (spec 035's rule).
+- If the policy store does not answer, the node keeps what it holds.
+
+**What the grants do not show** (spec 035's limits): a physical function that reads a source, a `GRANT SOURCE`, a
+physical view that reads another source, the operator's own SQL and `ACL NATIVE`. A source used only that way is not
+kept attached, and such SQL does not attach it. A group that needs it uses a list, or no set.
+
+## Testing
+
+- sqllogictest: the statement and its refusals; a source reached, not reached, reached through a view, through a
+  mask; `LAZY` sources and a `LAZY` set; a chain; the default group with a role bound to none; a grant and a revoke; a
+  policy write that needs an unreached source.
+- The tick (C++): ordinary to on demand and back as grants change; a held source left for the next tick.
+- e2e: a new grant read at once over Flight on a node that did not hold the source; after the revoke it is detached.
+- Timing: the worst case above.
+
+## Open question
+
+Whether `GRANTED` is what a group without a set gets. Proposed: no, a group asks for it. The limits above would
+otherwise detach a source that a node uses today without any grant showing it.
+
+## Alternatives considered
+
+- **To correct a list by itself**: a list is what the operator wrote; spec 035's decision stays for it.
+- **A partial node**: with every group on `GRANTED`, no node could write the policy.
