@@ -16,6 +16,7 @@
 #include "acl_result_rows.hpp"
 #include "acl_sql_text.hpp"
 #include "hugr_node_extensions.hpp"
+#include "hugr_node_granted.hpp"
 #include "hugr_node_tick.hpp"
 
 #include "duckdb/main/config.hpp"
@@ -435,6 +436,16 @@ bool SourceSetAll(const string &spec) {
 	return JsonField(spec, "all") == "true";
 }
 
+//! spec 071: a set that names no list either - the sources the group's roles are granted (`SET SOURCES GRANTED`)
+bool SourceSetGranted(const string &spec) {
+	return JsonField(spec, "granted") == "true";
+}
+
+//! a set that names its sources: the group's nodes attach no other, and are partial
+bool SourceSetIsList(const string &spec) {
+	return !SourceSetAll(spec) && !SourceSetGranted(spec);
+}
+
 //! hugr-node spec 035: group's set lists `name`, whose item - from `owner` ('' the cluster, else the group) - must have
 //! every source it depends on listed too
 void RequireListedDependencies(const std::function<unique_ptr<QueryResult>(const string &)> &read,
@@ -458,25 +469,21 @@ bool IsSecretsServiceSource(const string &type, const string &path) {
 	return StringUtil::CIEquals(SourceTypeOf(type, path), "tresor");
 }
 
-//! spec 035 stage 2b: whether `group`'s source set attaches its sources on demand
-bool GroupSetLazy(CatalogBackend &catalog, const string &group) {
+//! the spec of `group`'s source set, '' when it declares none
+string GroupSetSpec(CatalogBackend &catalog, const string &group) {
 	if (group.empty() || catalog.FunctionMode()) {
-		return false;
+		return string();
 	}
 	auto result = catalog.Query("SELECT \"spec\" FROM " + catalog.Tbl("cluster_items") +
 	                            " WHERE \"scope\" = " + Lit(group) + " AND \"kind\" = 'sources'");
-	return result->RowCount() > 0 && JsonField(result->Collection().GetValue(0, 0).ToString(), "lazy") == "true";
+	return result->RowCount() > 0 ? result->Collection().GetValue(0, 0).ToString() : string();
 }
 
 //! hugr-node spec 035: whether `group` declares its sources (its nodes attach only those)
 bool GroupDeclaresSources(CatalogBackend &catalog, const string &group) {
-	if (group.empty() || catalog.FunctionMode()) {
-		return false;
-	}
-	auto result = catalog.Query("SELECT \"spec\" FROM " + catalog.Tbl("cluster_items") +
-	                            " WHERE \"scope\" = " + Lit(group) + " AND \"kind\" = 'sources'");
-	// spec 035 stage 2b: ALL LAZY may attach every source - the node is not partial
-	return result->RowCount() > 0 && !SourceSetAll(result->Collection().GetValue(0, 0).ToString());
+	// spec 035 stage 2b: ALL LAZY may attach every source, and so may GRANTED (spec 071) - the node is not partial
+	auto set = GroupSetSpec(catalog, group);
+	return !set.empty() && SourceSetIsList(set);
 }
 
 string JsonField(const string &json, const char *field) {
@@ -654,11 +661,16 @@ void RefreshLazySources(DatabaseInstance &db, const vector<PolicyStore::ClusterI
 	map<string, shared_ptr<LazySource>> next;
 	for (auto &item : items) {
 		int64_t idle_seconds = 0;
-		if (!ClusterSourceLazy(item, idle_seconds)) {
-			continue;
-		}
 		auto key = StringUtil::Lower(item.name);
 		auto found = lazy->sources.find(key);
+		if (!ClusterSourceLazy(item, idle_seconds)) {
+			// spec 071: lazy until now and not attached yet - a statement may still need it before the tick attaches it
+			if (item.kind != "source" || found == lazy->sources.end() ||
+			    DatabaseManager::Get(db).GetDatabase(Identifier(item.name))) {
+				continue;
+			}
+			idle_seconds = 0;
+		}
 		auto source = found != lazy->sources.end() ? found->second : make_shared_ptr<LazySource>();
 		if (found == lazy->sources.end()) {
 			source->last_use = std::chrono::steady_clock::now(); // attached by hand before it was marked: idle from now
@@ -717,6 +729,11 @@ void AttachLazySource(DatabaseInstance &db, const string &alias) {
 	if (DatabaseManager::Get(db).GetDatabase(Identifier(item.name))) {
 		return;
 	}
+	// spec 071: a source no role is granted is on demand whatever it depends on - that first (no cycle: refused where
+	// it is written)
+	for (auto &dependency : item.depends_on) {
+		AttachLazySource(db, dependency);
+	}
 	if (ClusterSourceNamesSecret(item)) {
 		RefreshSecretsLists(db); // spec 046
 	}
@@ -764,11 +781,21 @@ vector<string> DetachIdleLazySources(DatabaseInstance &db, const std::set<string
 			idle_times.push_back(source.second->idle_seconds);
 		}
 	}
+	// spec 071: what an attached one loads through stays while it is
+	case_insensitive_set_t needed;
+	for (auto &source : sources) {
+		if (!source.second.depends_on.empty() && DatabaseManager::Get(db).GetDatabase(Identifier(source.second.name))) {
+			needed.insert(source.second.depends_on.begin(), source.second.depends_on.end());
+		}
+	}
 	vector<string> detached;
 	auto now = std::chrono::steady_clock::now();
 	for (idx_t i = 0; i < sources.size(); i++) {
 		auto &source = sources[i].first;
 		auto &item = sources[i].second;
+		if (needed.count(item.name)) {
+			continue;
+		}
 		// a source being attached is in use: never wait on it from the tick (its heartbeat with it)
 		unique_lock<mutex> attach(source->attach_lock, std::try_to_lock);
 		if (!attach.owns_lock()) {
@@ -1280,8 +1307,8 @@ PolicyStore::ClusterAnswer PolicyStore::ClusterAttach(const string &scope, const
 				    continue; // the group reads its own item of that name, not this one
 			    }
 			    auto set_spec = set_rows.GetValue(1, r).ToString();
-			    if (SourceSetAll(set_spec)) {
-				    continue; // every source - attached on demand there
+			    if (!SourceSetIsList(set_spec)) {
+				    continue; // every source, or the granted ones - attached on demand there
 			    }
 			    auto listed = SourceSetNames(set_spec);
 			    if (!listed.count(alias)) {
@@ -1335,7 +1362,15 @@ PolicyStore::ClusterAnswer PolicyStore::ClusterAttach(const string &scope, const
 		    }
 		    // spec 035 stage 2b: this node's group attaches its sources on demand - but a DEPENDS ON chain's and the
 		    // secrets service, as its effective profile says (ClusterEffective's rule, on what is committed)
-		    if (!lazy && GroupSetLazy(*catalog, NodeGroupOf(*db))) {
+		    auto node_set = GroupSetSpec(*catalog, NodeGroupOf(*db));
+		    if (!lazy && SourceSetGranted(node_set) && !IsSecretsServiceSource(type, path)) {
+			    // spec 071: whether a role reaches it is the tick's to ask; until then it is attached on demand
+			    answer.note =
+			        "its group's nodes hold the sources their roles are granted: attached on this node by its "
+			        "next tick if one of them reaches it, else by the statement that needs it";
+			    return;
+		    }
+		    if (!lazy && !SourceSetGranted(node_set) && JsonField(node_set, "lazy") == "true") {
 			    auto effective = ClusterEffective();
 			    bool depended = false;
 			    for (auto &item : effective) {
@@ -1421,7 +1456,7 @@ PolicyStore::ClusterAnswer PolicyStore::ClusterDetach(const string &scope, const
 		    // what it depends on listed too
 		    if (!scope.empty() && !CurrentSpec(read, *catalog, "", "source", alias).empty()) {
 			    auto set = CurrentSpec(read, *catalog, scope, "sources", "sources");
-			    if (!set.empty() && !SourceSetAll(set)) {
+			    if (!set.empty() && SourceSetIsList(set)) {
 				    auto listed = SourceSetNames(set);
 				    if (listed.count(alias)) {
 					    RequireListedDependencies(read, *catalog, scope, "", alias, listed);
@@ -1659,6 +1694,7 @@ static PolicyStore::ClusterAnswer ClusterSources(PolicyStore &store, const strin
 	}
 	// spec 035 stage 2b: ALL names every source - only with LAZY (without it, it is RESET SOURCES)
 	bool all = v == "set" && StringUtil::CIEquals(names_json, "all");
+	bool granted = v == "set" && StringUtil::CIEquals(names_json, "granted"); // spec 071
 	if (all && !lazy) {
 		throw BinderException("acl cluster: SOURCES ALL is written with LAZY - every source attached at once is what "
 		                      "RESET SOURCES gives the group");
@@ -1668,7 +1704,7 @@ static PolicyStore::ClusterAnswer ClusterSources(PolicyStore &store, const strin
 	}
 	auto idle_seconds = IdleSecondsOf(*db, lazy, idle);
 	vector<string> names;
-	if (v == "set" && !all) {
+	if (v == "set" && !all && !granted) {
 		using namespace duckdb_yyjson; // NOLINT
 		auto doc = yyjson_read(names_json.c_str(), names_json.size(), 0);
 		auto root = doc ? yyjson_doc_get_root(doc) : nullptr;
@@ -1709,10 +1745,10 @@ static PolicyStore::ClusterAnswer ClusterSources(PolicyStore &store, const strin
 			    statements.push_back(DeleteItem(catalog, scope, "sources", "sources"));
 			    return;
 		    }
-		    if (all) {
+		    if (all || granted) {
 			    statements.push_back(UpsertItem(catalog, scope, "sources", "sources",
-			                                    "{" + acl::JsonQuote("all") + ": " + acl::JsonQuote("true") +
-			                                        LazyMarks(true, idle_seconds) + "}",
+			                                    "{" + acl::JsonQuote(all ? "all" : "granted") + ": " +
+			                                        acl::JsonQuote("true") + LazyMarks(lazy, idle_seconds) + "}",
 			                                    answer.item_class, "", !current.empty()));
 			    return;
 		    }
@@ -1743,6 +1779,11 @@ static PolicyStore::ClusterAnswer ClusterSources(PolicyStore &store, const strin
 	    "config_version", [](int64_t) {});
 	if (v == "reset") {
 		answer.note = "the group's nodes attach every source again from their next tick";
+	} else if (granted) {
+		answer.note = string("the group's nodes hold the sources its roles are granted from their next tick") +
+		              (lazy ? ", each attached when a statement first reads it" : "") +
+		              (idle_seconds > 0 ? " and detached after it idles" : "") +
+		              " - any other is attached only while a statement needs it";
 	} else if (lazy) {
 		answer.note = string(all ? "the group's nodes attach every source"
 		                         : "the group's nodes attach only these "
@@ -2124,6 +2165,193 @@ bool PolicyStore::NodeGroupKnown() {
 	           ->RowCount() > 0;
 }
 
+namespace {
+
+//! spec 071: how long a source none of the group's roles is granted stays after a statement needed it
+constexpr int64_t UNGRANTED_IDLE_SECONDS = 60;
+
+//! spec 071: what this node's group reaches, kept between the ticks, and what the policy changed since - per instance
+class GrantedState : public ObjectCacheEntry {
+public:
+	static string ObjectType() {
+		return "hugr_node_granted_sources";
+	}
+	string GetObjectType() override {
+		return ObjectType();
+	}
+	optional_idx GetEstimatedCacheMemory() const override {
+		return optional_idx(); // never evicted: the node's own state
+	}
+	mutex lock; // held while acl is asked: one asks, the others take its answer
+	hugr_node::GrantedKept kept;
+
+	mutex noted_lock; // never held while anything is asked: a statement's thread notes under it
+	vector<hugr_node::GrantedChange> changes;
+	bool everything = false;
+};
+
+//! past this many noted changes all is asked again: a node whose tick does not come keeps no endless list
+constexpr idx_t GRANTED_CHANGES_KEPT = 10000;
+
+shared_ptr<GrantedState> GrantedStateOf(DatabaseInstance &db) {
+	return db.GetObjectCache().GetOrCreate<GrantedState>(GrantedState::ObjectType());
+}
+
+//! duckdb-acl spec 232: a version this node adopted changed this - noted for the next look
+void NotePolicyAdopted(DatabaseInstance &db, const vector<PolicyStore::PolicyTouched> &changes, bool everything) {
+	auto state = GrantedStateOf(db);
+	lock_guard<mutex> guard(state->noted_lock);
+	if (everything || state->everything || state->changes.size() + changes.size() > GRANTED_CHANGES_KEPT) {
+		state->everything = true;
+		state->changes.clear();
+		return;
+	}
+	for (auto &change : changes) {
+		state->changes.push_back({change.kind, change.vcat, change.name});
+	}
+}
+
+//! the group's roles: those bound to it; for the default group also every role with a catalog's grant bound to none
+std::set<string> GroupRoles(CatalogBackend &catalog, const string &group) {
+	auto result = catalog.Query("SELECT \"role\" FROM " + catalog.Tbl("role_resource_groups") +
+	                            " WHERE \"group\" = " + Lit(group) + " UNION SELECT c.\"role\" FROM " +
+	                            catalog.Tbl("role_catalogs") + " c WHERE EXISTS (SELECT 1 FROM " +
+	                            catalog.Tbl("resource_groups") + " g WHERE g.\"group\" = " + Lit(group) +
+	                            " AND g.\"is_default\") AND NOT EXISTS (SELECT 1 FROM " +
+	                            catalog.Tbl("role_resource_groups") + " b WHERE b.\"role\" = c.\"role\")");
+	ResultRows rows(*result);
+	std::set<string> roles;
+	for (idx_t r = 0; r < rows.Count(); r++) {
+		roles.insert(rows.GetValue(0, r).ToString());
+	}
+	return roles;
+}
+
+//! spec 071: a script's text names `alias` as a word, any case - a table's qualifier, a function's argument, a literal.
+//! Over-reading holds a source for nothing; a source missed would fail the script
+bool ScriptNames(const string &sql, const string &alias) {
+	auto text = StringUtil::Lower(sql);
+	auto name = StringUtil::Lower(alias);
+	auto part_of_word = [&](idx_t at) {
+		return at < text.size() && (StringUtil::CharacterIsAlphaNumeric(text[at]) || text[at] == '_');
+	};
+	for (auto at = text.find(name); !name.empty() && at != string::npos; at = text.find(name, at + 1)) {
+		if (!(at > 0 && part_of_word(at - 1)) && !part_of_word(at + name.size())) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! spec 071: what the boot's scripts (spec 047) need of the sources: one that runs once all are attached, or for a
+//! session, needs those it names held; one that follows a source needs those it names attached whenever that source is
+//! - as if it depended on them, unless they depend on it already
+void AddScriptNeeds(vector<PolicyStore::ClusterItem> &items, std::set<string> &wanted) {
+	std::function<bool(const string &, const string &)> depends = [&](const string &from, const string &on) {
+		if (StringUtil::CIEquals(from, on)) {
+			return true;
+		}
+		for (auto &item : items) {
+			if (item.kind == "source" && StringUtil::CIEquals(item.name, from)) {
+				for (auto &dependency : item.depends_on) {
+					if (depends(dependency, on)) {
+						return true;
+					}
+				}
+			}
+		}
+		return false;
+	};
+	for (idx_t i = 0; i < items.size(); i++) {
+		if (items[i].kind != "script") {
+			continue;
+		}
+		auto sql = ClusterScriptField(items[i], "sql");
+		auto followed = ClusterScriptField(items[i], "source");
+		for (auto &named : items) {
+			if (named.kind != "source" || !ScriptNames(sql, named.name)) {
+				continue;
+			}
+			if (ClusterScriptField(items[i], "place") != "after_source") {
+				wanted.insert(StringUtil::Lower(named.name));
+				continue;
+			}
+			for (auto &source : items) {
+				if (source.kind == "source" && StringUtil::CIEquals(source.name, followed) &&
+				    !depends(named.name, followed)) {
+					source.depends_on.push_back(named.name);
+				}
+			}
+		}
+	}
+}
+
+//! spec 071: which of `sources` (lowercased) the roles of `group` reach: the kept answer, what the policy changed since
+//! asked again. A policy that cannot be asked leaves what is kept, and everything is asked at the next look
+std::set<string> GrantedSources(PolicyStore &store, const string &group, const std::set<string> &sources) {
+	auto db = store.instance.lock();
+	if (!db) {
+		throw InvalidInputException("acl cluster: the instance is gone");
+	}
+	auto state = GrantedStateOf(*db);
+	lock_guard<mutex> guard(state->lock);
+	vector<hugr_node::GrantedChange> changes;
+	bool everything = false;
+	try {
+		store.catalog->EnsureFresh(); // an idle node reads the version here; what it adopts is noted
+		{
+			// taken before asking: a change noted meanwhile is the next look's
+			lock_guard<mutex> noted(state->noted_lock);
+			changes.swap(state->changes);
+			std::swap(everything, state->everything);
+		}
+		auto kept = state->kept;
+		auto roles = kept.loaded && kept.group == group && changes.empty() && !everything
+		                 ? kept.roles
+		                 : GroupRoles(*store.catalog, group);
+		auto list = [](const std::set<string> &items) {
+			vector<string> out;
+			for (auto &item : items) {
+				out.push_back(Quoted(item));
+			}
+			return "[" + StringUtil::Join(out, ", ") + "]";
+		};
+		for (auto &ask : hugr_node::PlanGranted(kept, group, roles, sources, changes, everything)) {
+			Connection con(*db);
+			auto result = con.Query("SELECT \"source\", \"role\", \"catalog\" FROM acl_reached_sources(" +
+			                        list(ask.roles) + ", " + list(ask.sources) + ")");
+			if (result->HasError()) {
+				result->ThrowError("acl cluster: ");
+			}
+			ResultRows rows(*result);
+			for (idx_t r = 0; r < rows.Count(); r++) {
+				kept.proofs[StringUtil::Lower(rows.GetValue(0, r).ToString())] = {rows.GetValue(1, r).ToString(),
+				                                                                  rows.GetValue(2, r).ToString()};
+			}
+		}
+		state->kept = std::move(kept);
+	} catch (std::exception &ex) {
+		{
+			lock_guard<mutex> noted(state->noted_lock);
+			state->everything = true;
+			state->changes.clear();
+		}
+		if (!state->kept.loaded || state->kept.group != group) {
+			throw;
+		}
+		fprintf(stderr, "hugr_node: the group's granted sources could not be read (%s) - those known are kept\n",
+		        Exception::ExceptionTypeToString(ErrorData(ex).Type()).c_str());
+		fflush(stderr);
+	}
+	std::set<string> reached;
+	for (auto &proof : state->kept.proofs) {
+		reached.insert(proof.first);
+	}
+	return reached;
+}
+
+} // namespace
+
 vector<PolicyStore::ClusterItem> PolicyStore::ClusterEffective() {
 	// the cluster's items, then this node's group's over them - one row per kind and name, in the
 	// profile's order (settings, extensions, sources), each with the scope it came from
@@ -2147,11 +2375,13 @@ vector<PolicyStore::ClusterItem> PolicyStore::ClusterEffective() {
 	// apply, the filter it is
 	case_insensitive_set_t declared;
 	bool partial = false;
+	bool granted = false;  // spec 071: the set's sources are those its roles are granted
 	bool lazy_set = false; // spec 035 stage 2b: the set's sources are attached on demand
 	int64_t lazy_idle = 0;
 	for (auto &item : out) {
 		if (item.kind == "sources" && !item.scope.empty()) {
-			partial = !SourceSetAll(item.spec);
+			partial = SourceSetIsList(item.spec);
+			granted = SourceSetGranted(item.spec);
 			if (partial) {
 				declared = SourceSetNames(item.spec);
 			}
@@ -2169,19 +2399,54 @@ vector<PolicyStore::ClusterItem> PolicyStore::ClusterEffective() {
 		kept.push_back(std::move(item));
 	}
 	out = std::move(kept);
+	auto secrets_service = [](const ClusterItem &item) {
+		return IsSecretsServiceSource(JsonField(item.spec, "type"), JsonField(item.spec, "path"));
+	};
+	case_insensitive_set_t unneeded; // spec 071: reached by no role of the group, and nothing reached loads through it
+	if (granted) {
+		std::set<string> names;
+		for (auto &item : out) {
+			if (item.kind == "source" && !secrets_service(item)) {
+				names.insert(StringUtil::Lower(item.name));
+			}
+		}
+		auto wanted = GrantedSources(*this, group, names);
+		AddScriptNeeds(out, wanted);
+		std::function<void(const string &)> want = [&](const string &name) {
+			for (auto &item : out) {
+				if (item.kind != "source" || !StringUtil::CIEquals(item.name, name)) {
+					continue;
+				}
+				for (auto &dependency : item.depends_on) {
+					if (wanted.insert(StringUtil::Lower(dependency)).second) {
+						want(dependency);
+					}
+				}
+			}
+		};
+		for (auto &name : std::set<string>(wanted)) {
+			want(name);
+		}
+		for (auto &item : out) {
+			if (item.kind == "source" && !secrets_service(item) && !wanted.count(StringUtil::Lower(item.name))) {
+				unneeded.insert(item.name);
+				item.spec = WithLazyMarks(item.spec, true, UNGRANTED_IDLE_SECONDS);
+			}
+		}
+	}
 	if (lazy_set) {
 		// a source in a DEPENDS ON chain is attached at once: what loads through another needs it attached first; so is
 		// the secrets service, which no statement reads (a SECRET of another source does)
 		case_insensitive_set_t chained;
 		for (auto &item : out) {
-			if (item.kind == "source" && !item.depends_on.empty()) {
+			if (item.kind == "source" && !item.depends_on.empty() && !unneeded.count(item.name)) {
 				chained.insert(item.name);
 				chained.insert(item.depends_on.begin(), item.depends_on.end());
 			}
 		}
 		for (auto &item : out) {
-			if (item.kind != "source" || chained.count(item.name) ||
-			    IsSecretsServiceSource(JsonField(item.spec, "type"), JsonField(item.spec, "path"))) {
+			if (item.kind != "source" || chained.count(item.name) || unneeded.count(item.name) ||
+			    secrets_service(item)) {
 				continue;
 			}
 			// a set that states no IDLE keeps the source's own
@@ -2576,7 +2841,7 @@ vector<GroupSourceRow> GroupSources(PolicyStore &store, const string &only_group
 		}
 		auto set = rows_of("SELECT \"spec\" FROM " + catalog.Tbl("cluster_items") +
 		                   " WHERE \"scope\" = " + Lit(group.first) + " AND \"kind\" = 'sources'");
-		bool has_list = !set.empty() && !SourceSetAll(set[0][0].ToString());
+		bool has_list = !set.empty() && SourceSetIsList(set[0][0].ToString());
 		auto set_spec = set.empty() ? string() : set[0][0].ToString();
 		auto listed = has_list ? SourceSetNames(set_spec) : case_insensitive_set_t();
 		vector<string> sources;   // the group's nodes may attach these: the cluster's and its own
@@ -3081,7 +3346,7 @@ arena_ptr<TransformResultValue> FinalizeClusterSetting(PEGTransformer &transform
 				}
 				names = "[" + StringUtil::Join(json, ", ") + "]";
 			} else {
-				names = "ALL"; // a one-keyword rule: what holds the keyword itself
+				names = StringUtil::Upper(MgmtCall::Keyword(which)); // ALL | GRANTED
 			}
 			// spec 035 stage 2b: AclClusterLazy <- 'LAZY' AclClusterIdle?
 			if (auto clause = MgmtCall::Optional(parts.GetChild(2))) {
@@ -3157,7 +3422,8 @@ void RegisterClusterRules() {
 	rule("AclClusterSourcesMore <- ',' AclNameValue");
 	rule("AclClusterSourcesList <- '(' AclNameValue AclClusterSourcesMore* ','? ')'");
 	rule("AclClusterSourcesAll <- 'ALL'");
-	rule("AclClusterSourcesWhich <- AclClusterSourcesList / AclClusterSourcesAll");
+	rule("AclClusterSourcesGranted <- 'GRANTED'");
+	rule("AclClusterSourcesWhich <- AclClusterSourcesList / AclClusterSourcesAll / AclClusterSourcesGranted");
 	rule("AclClusterSources <- 'SOURCES' AclClusterSourcesWhich AclClusterLazy?");
 	rule("AclClusterSetWhat <- AclClusterSources / AclClusterSetting");
 	rule("AclClusterResetSources <- 'SOURCES'");
@@ -3207,7 +3473,7 @@ void RegisterClusterRules() {
 	    {"AclClusterSet",
 	     {"set"},
 	     StringUtil::Format("write CLUSTER SET <setting> = | TO <value> %s, or CLUSTER SET SOURCES (<source>, ...) | "
-	                        "ALL [LAZY [IDLE '<interval>']] IN GROUP <group>",
+	                        "ALL LAZY [IDLE '<interval>'] | GRANTED [LAZY [IDLE '<interval>']] IN GROUP <group>",
 	                        group)},
 	    {"AclClusterScript",
 	     {"add", "alter", "drop"},
@@ -3438,6 +3704,13 @@ void RegisterAclCluster(ExtensionLoader &loader, const shared_ptr<PolicyStore> &
 	node->node_traits.lazy_sources = [node]() {
 		auto db = node->instance.lock();
 		return db ? LazySourceAliases(*db) : vector<string>();
+	};
+	// spec 071 (duckdb-acl spec 232): what an adopted policy version changed, for a group whose set is GRANTED
+	node->node_traits.policy_adopted = [node](const vector<PolicyStore::PolicyTouched> &changes, bool everything) {
+		auto db = node->instance.lock();
+		if (db) {
+			NotePolicyAdopted(*db, changes, everything);
+		}
 	};
 	// spec 035 (duckdb-acl spec 179): a grant that gives a role reach says which resource groups' source sets leave
 	// out a source the role now reads, with the statement that lists it - never applied by itself

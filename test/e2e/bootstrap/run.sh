@@ -41,6 +41,8 @@
 #  17b. a lazy source (spec 035 stage 2), written on the first node over Flight by the administrator: neither node
 #      attaches it (the second's bootstrap skips it), the first attaches it for a policy write and for a read,
 #      detaches it after its idle minute, and a read attaches it again (needs python's adbc_driver_flightsql);
+#  17d. a granted source set (spec 071): both nodes let go a source no role is granted, read a new grant's at once,
+#      keep it, and let it go after the revoke (needs python's adbc_driver_flightsql);
 #  17c. spec 056's cluster rules over Flight: an install names its source, one of the platform's; the orchestrator's
 #      refusal comes back in its words; an install it ensures is written and loaded FROM platform; the store's views
 #      read the orchestrator (needs python's adbc_driver_flightsql).
@@ -1252,6 +1254,41 @@ if [ -n "$LAZY_ADBC" ]; then
 	echo "ok: a lazy source - node b's bootstrap skips it, node a attaches it for a policy write and a read, detaches it idle, a read attaches it again"
 else
 	echo "note: python's adbc_driver_flightsql is not installed - the lazy source is not checked"
+fi
+
+# spec 071: a group whose set is GRANTED holds the sources its roles are granted - one nobody reads is let go after its
+# minute, a grant's is read at once on a node that does not hold it, a revoke lets it go
+if [ -n "$LAZY_ADBC" ]; then
+	"$DUCKDB" -no-agent "$TMP/granted.duckdb" -c "CREATE TABLE t AS SELECT 9 AS v" >/dev/null
+	let_go() { # <times>: both nodes detached it that often, on demand's idle minute over
+		for log in node-a-first node-b-first; do
+			[ "$(grep -c "tick: lazy source e2e_granted detached (idle)" "$TMP/$log.log")" -ge "$1" ] || return 1
+		done
+	}
+	got="$(admin_sql "$FLIGHT_A_PORT" "CLUSTER ATTACH '$TMP/granted.duckdb' AS e2e_granted (TYPE duckdb, READ_ONLY)" \
+		"CREATE VIRTUAL CATALOG gr" "CREATE VIRTUAL TABLE gr.t AS e2e_granted.main.t")"
+	[[ "$got" != *ERROR* ]] || fail "the source of the granted set was not written on node a: $got"
+	taken_b() { grep -q "tick: source e2e_granted applied" "$TMP/node-b-first.log"; }
+	wait_for 20 taken_b || fail "node b did not attach a source of the profile"
+	got="$(admin_sql "$FLIGHT_A_PORT" "CLUSTER SET SOURCES GRANTED IN GROUP first")"
+	[[ "$got" == *"hold the sources its roles are granted"* ]] || fail "the granted set was not written: $got"
+	wait_for 120 let_go 1 || fail "the nodes still hold a source no role is granted"
+	got="$(admin_sql "$FLIGHT_A_PORT" "GRANT CATALOG gr TO ROLE platform_admin WITH (select)")"
+	[[ "$got" != *ERROR* ]] || fail "the grant was refused on a node of a granted set: $got"
+	granted_b() { [ "$(admin_sql "$FLIGHT_B_PORT" "SELECT v FROM gr.t")" = 9 ]; }
+	wait_for 10 granted_b || fail "node b did not read a new grant's source: $(admin_sql "$FLIGHT_B_PORT" "SELECT v FROM gr.t")"
+	sleep 80 # past the minute a source nobody is granted has
+	let_go 2 && fail "the nodes let go a source a role is granted"
+	for port in "$FLIGHT_A_PORT" "$FLIGHT_B_PORT"; do
+		got="$(admin_sql "$port" "SELECT state FROM platform.drift WHERE name = 'e2e_granted'")"
+		[ "$got" = same ] || fail "a source a role is granted is not held (port $port): $got"
+	done
+	got="$(admin_sql "$FLIGHT_A_PORT" "REVOKE CATALOG gr FROM ROLE platform_admin")"
+	[[ "$got" != *ERROR* ]] || fail "the revoke was refused: $got"
+	wait_for 120 let_go 2 || fail "the nodes still hold the source after the revoke"
+	got="$(admin_sql "$FLIGHT_A_PORT" "CLUSTER RESET SOURCES IN GROUP first" "CLUSTER DETACH e2e_granted CASCADE FORCE")"
+	[[ "$got" != *ERROR* ]] || fail "the granted set was not reset: $got"
+	echo "ok: a group's nodes hold the sources its roles are granted - one nobody reads goes, a new grant's is read at once, a revoke lets it go"
 fi
 
 # spec 056: the cluster rules over Flight, on node a - the source named, one of the platform's; the orchestrator asked

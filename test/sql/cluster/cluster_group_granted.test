@@ -1,0 +1,636 @@
+# name: test/sql/cluster/cluster_group_granted.test
+# description: spec 071 - a group's nodes hold the sources its roles are granted (CLUSTER SET SOURCES GRANTED [LAZY
+#   [IDLE …]] IN GROUP g): a reached one as it is marked, what it loads through with it, any other on demand with a
+#   minute's idle; the kept answer follows the grants, the objects and the bindings; the node writes the policy
+# group: [sql]
+
+require hugr_node
+
+statement ok
+ATTACH ':memory:' AS store;
+
+statement ok
+SELECT acl_use_db('store', 'acl', true);
+
+statement ok
+SET GLOBAL acl_allow_anonymous_admin=true;
+
+statement ok
+SET GLOBAL acl_version_check_interval=0;
+
+statement ok
+ACL ADMIN CREATE RESOURCE GROUP etl (max_sessions 10);
+
+statement ok
+ACL ADMIN CREATE RESOURCE GROUP web (max_sessions 10) DEFAULT;
+
+statement ok
+SET GLOBAL acl_node_group = 'etl';
+
+statement ok
+ATTACH '{TEST_DIR}/granted_sales.duckdb' AS seed;
+
+statement ok
+CREATE OR REPLACE TABLE seed.main.t AS SELECT 1 AS a;
+
+statement ok
+DETACH seed;
+
+statement ok
+ACL ADMIN CLUSTER ATTACH '{TEST_DIR}/granted_sales.duckdb' AS sales (TYPE duckdb);
+
+statement ok
+ATTACH '{TEST_DIR}/granted_crm.duckdb' AS seed;
+
+statement ok
+CREATE OR REPLACE TABLE seed.main.t AS SELECT 1 AS a;
+
+statement ok
+DETACH seed;
+
+statement ok
+ACL ADMIN CLUSTER ATTACH '{TEST_DIR}/granted_crm.duckdb' AS crm (TYPE duckdb);
+
+statement ok
+ATTACH '{TEST_DIR}/granted_archive.duckdb' AS seed;
+
+statement ok
+CREATE OR REPLACE TABLE seed.main.t AS SELECT 1 AS a;
+
+statement ok
+DETACH seed;
+
+statement ok
+ACL ADMIN CLUSTER ATTACH '{TEST_DIR}/granted_archive.duckdb' AS archive (TYPE duckdb);
+
+statement ok
+ACL ADMIN CLUSTER ATTACH '{TEST_DIR}/granted_base.duckdb' AS base (TYPE duckdb);
+
+statement ok
+ACL ADMIN CLUSTER ATTACH '{TEST_DIR}/granted_lean.duckdb' AS lean (TYPE duckdb) DEPENDS ON (base);
+
+statement ok
+CREATE OR REPLACE TABLE lean.main.t AS SELECT 5 AS a;
+
+statement ok
+ACL ADMIN CREATE ROLE loader;
+
+statement ok
+ACL ADMIN CREATE ROLE analyst;
+
+statement ok
+ACL ADMIN GRANT RESOURCE GROUP etl TO ROLE loader;
+
+statement ok
+ACL ADMIN CREATE VIRTUAL CATALOG c;
+
+statement ok
+ACL ADMIN CREATE VIRTUAL CATALOG d;
+
+statement ok
+ACL ADMIN CREATE VIRTUAL TABLE c.sales AS sales.main.t;
+
+statement ok
+ACL ADMIN CREATE VIRTUAL TABLE d.crm AS crm.main.t;
+
+statement ok
+ACL ADMIN CREATE VIRTUAL TABLE d.lean AS lean.main.t;
+
+statement ok
+ACL ADMIN GRANT CATALOG c TO ROLE analyst WITH (select) MAIN;
+
+# --- refused where written
+
+statement error
+ACL ADMIN CLUSTER SET SOURCES GRANTED;
+----
+<REGEX>:.*a source set is a group's.*
+
+statement error
+ACL ADMIN CLUSTER SET SOURCES GRANTED LAZY IDLE '10 seconds' IN GROUP etl;
+----
+<REGEX>:.*under a minute.*
+
+statement error
+ACL ADMIN CLUSTER SET SOURCES GRANTED IDLE '10 minutes' IN GROUP etl;
+----
+<REGEX>:.*SET SOURCES .* GRANTED.*
+
+# --- nobody of the group is granted anything: every source on demand
+
+query T
+SELECT (r).message FROM (SELECT acl_cluster_sources('set', 'etl', 'GRANTED') AS r);
+----
+the group's nodes hold the sources its roles are granted from their next tick - any other is attached only while a statement needs it
+
+statement ok
+ACL ADMIN CLUSTER SET SOURCES GRANTED IN GROUP etl;
+
+query T
+SELECT spec FROM acl_cluster_items('etl') WHERE kind = 'sources';
+----
+{"granted": "true"}
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' WHEN spec LIKE '%"idle_seconds": "60"%' THEN 'if needed' ELSE 'on demand' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	if needed
+base	if needed
+crm	if needed
+lean	if needed
+sales	if needed
+
+# --- a grant to a role of the group, on this node: it is not partial
+
+statement ok
+ACL ADMIN GRANT CATALOG c TO ROLE loader WITH (select) MAIN;
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' WHEN spec LIKE '%"idle_seconds": "60"%' THEN 'if needed' ELSE 'on demand' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	if needed
+base	if needed
+crm	if needed
+lean	if needed
+sales	ahead
+
+# a grant to another group's role holds nothing here
+
+statement ok
+ACL ADMIN GRANT CATALOG d TO ROLE analyst WITH (select);
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' WHEN spec LIKE '%"idle_seconds": "60"%' THEN 'if needed' ELSE 'on demand' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	if needed
+base	if needed
+crm	if needed
+lean	if needed
+sales	ahead
+
+# a source reached through DEPENDS ON brings what it loads through
+
+statement ok
+ACL ADMIN GRANT CATALOG d TO ROLE loader WITH (select);
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' WHEN spec LIKE '%"idle_seconds": "60"%' THEN 'if needed' ELSE 'on demand' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	if needed
+base	ahead
+crm	ahead
+lean	ahead
+sales	ahead
+
+# an object denied to the role by name
+
+statement ok
+ACL ADMIN GRANT TABLE d.lean TO ROLE loader CAPS '{}';
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' WHEN spec LIKE '%"idle_seconds": "60"%' THEN 'if needed' ELSE 'on demand' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	if needed
+base	if needed
+crm	ahead
+lean	if needed
+sales	ahead
+
+# a revoke lets go; another role of the group keeps it
+
+statement ok
+ACL ADMIN CREATE ROLE second;
+
+statement ok
+ACL ADMIN GRANT RESOURCE GROUP etl TO ROLE second;
+
+statement ok
+ACL ADMIN GRANT CATALOG d TO ROLE second WITH (select) MAIN;
+
+statement ok
+ACL ADMIN REVOKE CATALOG d FROM ROLE loader;
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' WHEN spec LIKE '%"idle_seconds": "60"%' THEN 'if needed' ELSE 'on demand' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	if needed
+base	ahead
+crm	ahead
+lean	ahead
+sales	ahead
+
+# a binding ends
+
+statement ok
+ACL ADMIN REVOKE RESOURCE GROUP etl FROM ROLE second;
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' WHEN spec LIKE '%"idle_seconds": "60"%' THEN 'if needed' ELSE 'on demand' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	if needed
+base	if needed
+crm	if needed
+lean	if needed
+sales	ahead
+
+# --- an object over another source, through a view, a mask, a grant's own predicate
+
+statement ok
+ACL ADMIN CREATE VIRTUAL VIEW c.v AS 'SELECT a FROM archive.main.t';
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' WHEN spec LIKE '%"idle_seconds": "60"%' THEN 'if needed' ELSE 'on demand' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	ahead
+base	if needed
+crm	if needed
+lean	if needed
+sales	ahead
+
+statement ok
+ACL ADMIN DROP VIRTUAL VIEW c.v;
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' WHEN spec LIKE '%"idle_seconds": "60"%' THEN 'if needed' ELSE 'on demand' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	if needed
+base	if needed
+crm	if needed
+lean	if needed
+sales	ahead
+
+statement ok
+ACL ADMIN GRANT TABLE c.sales TO ROLE loader WITH (select) RLS (a IN (SELECT a FROM crm.main.t));
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' WHEN spec LIKE '%"idle_seconds": "60"%' THEN 'if needed' ELSE 'on demand' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	if needed
+base	if needed
+crm	ahead
+lean	if needed
+sales	ahead
+
+statement ok
+ACL ADMIN REVOKE TABLE c.sales FROM ROLE loader;
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' WHEN spec LIKE '%"idle_seconds": "60"%' THEN 'if needed' ELSE 'on demand' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	if needed
+base	if needed
+crm	if needed
+lean	if needed
+sales	ahead
+
+# --- what is not held: the drift shows it as wanted; a read, a policy write and a chain attach it
+
+statement ok
+DETACH crm;
+
+statement ok
+DETACH archive;
+
+statement ok
+DETACH lean;
+
+statement ok
+DETACH base;
+
+query TT
+SELECT name, state FROM acl_platform_drift() WHERE kind = 'database' AND name IN ('sales', 'crm', 'archive', 'lean', 'base') ORDER BY name;
+----
+archive	lazy
+base	lazy
+crm	lazy
+lean	lazy
+sales	same
+
+# another group's role served here all the same
+
+query I
+ACL ROLE 'analyst' SELECT a FROM d.crm;
+----
+1
+
+query TT
+SELECT name, state FROM acl_platform_drift() WHERE kind = 'database' AND name IN ('sales', 'crm', 'archive', 'lean', 'base') ORDER BY name;
+----
+archive	lazy
+base	lazy
+crm	same
+lean	lazy
+sales	same
+
+# a chain nobody of the group reaches, attached with what it loads through
+
+query I
+ACL ROLE 'analyst' SELECT a FROM d.lean;
+----
+5
+
+query TT
+SELECT name, state FROM acl_platform_drift() WHERE kind = 'database' AND name IN ('sales', 'crm', 'archive', 'lean', 'base') ORDER BY name;
+----
+archive	lazy
+base	same
+crm	same
+lean	same
+sales	same
+
+statement ok
+DETACH crm;
+
+statement ok
+DETACH lean;
+
+statement ok
+DETACH base;
+
+# a write attaches what it probes, no more
+
+statement ok
+ACL ADMIN CREATE VIRTUAL TABLE d.old AS archive.main.t;
+
+query TT
+SELECT name, state FROM acl_platform_drift() WHERE kind = 'database' AND name = 'archive';
+----
+archive	same
+
+statement ok
+DETACH DATABASE IF EXISTS archive;
+
+statement ok
+DETACH DATABASE IF EXISTS crm;
+
+statement ok
+DETACH DATABASE IF EXISTS lean;
+
+statement ok
+DETACH DATABASE IF EXISTS base;
+
+statement ok
+ACL ADMIN CREATE ROLE nobody;
+
+query TT
+SELECT name, state FROM acl_platform_drift() WHERE kind = 'database' AND name IN ('sales', 'crm', 'archive', 'lean', 'base') ORDER BY name;
+----
+archive	lazy
+base	lazy
+crm	lazy
+lean	lazy
+sales	same
+
+statement ok
+ACL ADMIN DROP VIRTUAL TABLE d.old;
+
+statement ok
+DETACH DATABASE IF EXISTS archive;
+
+statement ok
+DETACH DATABASE IF EXISTS crm;
+
+statement ok
+DETACH DATABASE IF EXISTS lean;
+
+statement ok
+DETACH DATABASE IF EXISTS base;
+
+# --- a new grant's source, not attached yet, is attached by the statement that reads it
+
+statement ok
+ACL ADMIN GRANT TABLE d.crm TO ROLE analyst WITH (select);
+
+statement ok
+ACL ADMIN GRANT CATALOG d TO ROLE loader WITH (select);
+
+statement ok
+DETACH DATABASE IF EXISTS crm;
+
+query I
+ACL ROLE 'loader' SELECT a FROM d.crm;
+----
+1
+
+# --- a new source: on demand until a role reaches it
+
+query TT
+SELECT (r).applied_here, (r).message FROM (SELECT acl_cluster_attach('', 'erp', ':memory:', 'duckdb', '', '{}', '', '') AS r);
+----
+false	its group's nodes hold the sources their roles are granted: attached on this node by its next tick if one of them reaches it, else by the statement that needs it
+
+# --- the set lazy: the reached ones on demand too, a chain ahead
+
+statement ok
+ACL ADMIN CLUSTER SET SOURCES GRANTED LAZY IDLE '30 min' IN GROUP etl;
+
+query TT
+SELECT name, spec LIKE '%1800%' FROM acl_cluster_effective() WHERE kind = 'source' AND name IN ('sales', 'archive') ORDER BY name;
+----
+archive	false
+sales	true
+
+statement ok
+ACL ADMIN CLUSTER SET SOURCES GRANTED IN GROUP etl;
+
+# --- the default group: a role with a grant that is bound to no group is its own
+
+statement ok
+ACL ADMIN CLUSTER SET SOURCES GRANTED IN GROUP web;
+
+statement ok
+ACL ADMIN CLUSTER DETACH erp;
+
+statement ok
+SET GLOBAL acl_node_group = 'web';
+
+statement ok
+ACL ADMIN REVOKE CATALOG d FROM ROLE analyst;
+
+statement ok
+ACL ADMIN REVOKE CATALOG d FROM ROLE second;
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' WHEN spec LIKE '%"idle_seconds": "60"%' THEN 'if needed' ELSE 'on demand' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	if needed
+base	if needed
+crm	if needed
+lean	if needed
+sales	ahead
+
+statement ok
+ACL ADMIN GRANT RESOURCE GROUP etl TO ROLE analyst;
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' WHEN spec LIKE '%"idle_seconds": "60"%' THEN 'if needed' ELSE 'on demand' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	if needed
+base	if needed
+crm	if needed
+lean	if needed
+sales	if needed
+
+statement ok
+ACL ADMIN REVOKE RESOURCE GROUP etl FROM ROLE analyst;
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' WHEN spec LIKE '%"idle_seconds": "60"%' THEN 'if needed' ELSE 'on demand' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	if needed
+base	if needed
+crm	if needed
+lean	if needed
+sales	ahead
+
+# --- a policy version with no row in the log: asked anew
+
+statement ok
+DELETE FROM store.acl.role_catalogs WHERE "role" = 'analyst';
+
+statement ok
+UPDATE store.acl.meta SET "value" = CAST(CAST("value" AS BIGINT) + 1 AS VARCHAR) WHERE "key" = 'policy_version';
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' WHEN spec LIKE '%"idle_seconds": "60"%' THEN 'if needed' ELSE 'on demand' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	if needed
+base	if needed
+crm	if needed
+lean	if needed
+sales	if needed
+
+# --- the boot's scripts need sources too (spec 047): once all are attached, those it names are held
+
+statement ok
+ACL ADMIN CLUSTER ADD SCRIPT 10_all AFTER SOURCES AS 'SELECT count(*) FROM Crm.main.t; SELECT ''my_archive''';
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' ELSE 'if needed' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	if needed
+base	if needed
+crm	ahead
+lean	if needed
+sales	if needed
+
+statement ok
+ACL ADMIN CLUSTER DROP SCRIPT 10_all;
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' ELSE 'if needed' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	if needed
+base	if needed
+crm	if needed
+lean	if needed
+sales	if needed
+
+# a source's own script: what it names comes with that source, at an attach on demand as well
+
+statement ok
+ACL ADMIN CLUSTER ADD SCRIPT 20_crm AFTER SOURCE crm AS 'CREATE OR REPLACE TABLE lean.main.seen AS SELECT a FROM archive.main.t';
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' ELSE 'if needed' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	if needed
+base	if needed
+crm	if needed
+lean	if needed
+sales	if needed
+
+statement ok
+DETACH DATABASE IF EXISTS crm;
+
+statement ok
+DETACH DATABASE IF EXISTS lean;
+
+statement ok
+DETACH DATABASE IF EXISTS base;
+
+statement ok
+DETACH DATABASE IF EXISTS archive;
+
+query I
+ACL ROLE 'analyst' SELECT 1;
+----
+1
+
+statement ok
+ACL ADMIN GRANT CATALOG d TO ROLE second WITH (select) MAIN;
+
+statement ok
+DETACH DATABASE IF EXISTS crm;
+
+statement ok
+DETACH DATABASE IF EXISTS lean;
+
+statement ok
+DETACH DATABASE IF EXISTS base;
+
+statement ok
+DETACH DATABASE IF EXISTS archive;
+
+query I
+ACL ROLE 'second' SELECT a FROM d.crm;
+----
+1
+
+query I
+SELECT a FROM lean.main.seen;
+----
+1
+
+statement ok
+ACL ADMIN GRANT RESOURCE GROUP web TO ROLE second;
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' ELSE 'if needed' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	ahead
+base	ahead
+crm	ahead
+lean	ahead
+sales	if needed
+
+statement ok
+ACL ADMIN REVOKE CATALOG d FROM ROLE second;
+
+statement ok
+ACL ADMIN CLUSTER DROP SCRIPT 20_crm;
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' ELSE 'if needed' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	if needed
+base	if needed
+crm	if needed
+lean	if needed
+sales	if needed
+
+# --- a grant's note says nothing for such a group; what the group's roles reach is listed
+
+query I
+SELECT count(*) FROM acl_cluster_group_sources() WHERE listed IS NOT NULL;
+----
+0
+
+query TT
+SELECT source, roles FROM acl_cluster_group_sources('etl') WHERE source = 'sales';
+----
+sales	[loader]
+
+# --- reset: every source again
+
+statement ok
+ACL ADMIN CLUSTER RESET SOURCES IN GROUP web;
+
+query TT
+SELECT name, CASE WHEN spec NOT LIKE '%"lazy"%' THEN 'ahead' WHEN spec LIKE '%"idle_seconds": "60"%' THEN 'if needed' ELSE 'on demand' END FROM acl_cluster_effective() WHERE kind = 'source' ORDER BY name;
+----
+archive	ahead
+base	ahead
+crm	ahead
+lean	ahead
+sales	ahead
