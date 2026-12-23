@@ -4,7 +4,8 @@
 - **Date**: 2026-12-23
 - **Author**: Claude, from the owner's idea of 2026-12-23
 - **Amends**: spec 035 (a group's source set: "the set is never updated by itself")
-- **Needs**: duckdb-acl spec 231 (`acl_reached_sources`)
+- **Needs**: duckdb-acl spec 231 (`acl_reached_sources`), and a small spec there: a node is told what a policy version
+  changed
 
 ## Summary
 
@@ -51,9 +52,25 @@ So an ordinary source nobody may read is treated as a lazy one. This is what kee
 **An unreached source of a chain** cannot be attached alone, so the node does not attach it; a policy write that needs
 it is refused there and names the source.
 
-**Where it is computed**: `ClusterEffective`, which the start, the tick and the drift already read, asks
-`acl_reached_sources(the group's roles, the profile's sources)`. The answer is kept with the policy version it was read
-at, so a tick with no policy change asks nothing. 20,000 objects and 2,000 roles: 47 ms.
+**Where it is computed**: `ClusterEffective`, which the start, the tick and the drift already read. The node asks
+`acl_reached_sources(the group's roles, the profile's sources)` once, at the start, and keeps the answer: per source,
+the role, the catalog and the object that prove it is needed. 20,000 objects and 2,000 roles: 47 ms.
+
+**After that the policy's own change log keeps it current** (the owner, 2026-12-23), the one that already drops a node's
+caches name by name (duckdb-acl specs 213, 220 and 231). When acl adopts a version it hands the node the changes it read
+(a new `NodeTraits` hook); the tick applies what came since the last one:
+
+| The change | What is asked |
+|---|---|
+| a grant or a revoke of a role outside the group, a group's limits, comment or script, a category | nothing |
+| a role of the group: its grants | that role only: the sources nobody proved yet, and those it was the proof of |
+| a role bound to the group, or bound elsewhere | the same for that role; for the default group, also a role that lost its last binding |
+| an object, or a catalog as a whole | the sources nobody proved yet; and those whose proof was that object, or in that catalog |
+| the profile: a source added or removed | that source |
+| a version with no rows, or too many: acl drops every cache | everything, as at the start |
+
+A source whose proof is gone is asked again over all the group's roles before it is let go: another role may need it.
+So the common write under load, a grant to a role of some other group, costs this node nothing.
 
 **The worst case** is a source whose objects every role of a big group is denied one by one while they hold the
 catalog: each role is asked for every name (0.2 s a role at 20,000 names). Roles with no grant of their own below the
@@ -78,6 +95,8 @@ kept attached, and such SQL does not attach it. A group that needs it uses a lis
 - sqllogictest: the statement and its refusals; a source reached, not reached, reached through a view, through a
   mask; `LAZY` sources and a `LAZY` set; a chain; the default group with a role bound to none; a grant and a revoke; a
   policy write that needs an unreached source.
+- What each kind of change asks (C++, the decision without a store): each row of the table above; and a run of random
+  grants, revokes, objects and bindings after which the kept answer equals one asked anew.
 - The tick (C++): ordinary to on demand and back as grants change; a held source left for the next tick.
 - e2e: a new grant read at once over Flight on a node that did not hold the source; after the revoke it is detached.
 - Timing: the worst case above.
