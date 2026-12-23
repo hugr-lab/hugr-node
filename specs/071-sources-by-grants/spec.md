@@ -1,11 +1,11 @@
 # Spec 071: a group's nodes hold the sources its roles are granted
 
-- **Status**: draft
+- **Status**: implemented (accepted by the owner 2026-12-23: `GRANTED` is switched on per group)
 - **Date**: 2026-12-23
 - **Author**: Claude, from the owner's idea of 2026-12-23
 - **Amends**: spec 035 (a group's source set: "the set is never updated by itself")
-- **Needs**: duckdb-acl spec 231 (`acl_reached_sources`), and a small spec there: a node is told what a policy version
-  changed
+- **Needs**: duckdb-acl specs 231 (`acl_reached_sources`) and 232 (a node is told what a policy version changed; a policy
+  write attaches only the sources it probes)
 
 ## Summary
 
@@ -49,8 +49,12 @@ So an ordinary source nobody may read is treated as a lazy one. This is what kee
 - **The node can still write the policy** (it is not a partial node): the probe of a grant or a check attaches what it
   needs, and the source goes a minute later.
 
-**An unreached source of a chain** cannot be attached alone, so the node does not attach it; a policy write that needs
-it is refused there and names the source.
+**An unreached source of a chain** is on demand as any other: the attach takes what it depends on first, and what an
+attached source loads through is not let go before it. (The draft left such a source out of the node. No object could
+then have been created over it anywhere, had every group been on `GRANTED`.)
+
+**A source that becomes granted** while it is not attached stays attachable on demand until the tick attaches it, so no
+statement falls between the two.
 
 **Where it is computed**: `ClusterEffective`, which the start, the tick and the drift already read. The node asks
 `acl_reached_sources(the group's roles, the profile's sources)` once, at the start, and keeps the answer: per source,
@@ -58,24 +62,26 @@ the role, the catalog and the object that prove it is needed. 20,000 objects and
 
 **After that the policy's own change log keeps it current** (the owner, 2026-12-23), the one that already drops a node's
 caches name by name (duckdb-acl specs 213, 220 and 231). When acl adopts a version it hands the node the changes it read
-(a new `NodeTraits` hook); the tick applies what came since the last one:
+(`NodeTraits::policy_adopted`); the tick applies what came since the last one:
 
 | The change | What is asked |
 |---|---|
 | a grant or a revoke of a role outside the group, a group's limits, comment or script, a category | nothing |
 | a role of the group: its grants | that role only: the sources nobody proved yet, and those it was the proof of |
 | a role bound to the group, or bound elsewhere | the same for that role; for the default group, also a role that lost its last binding |
-| an object, or a catalog as a whole | the sources nobody proved yet; and those whose proof was that object, or in that catalog |
+| an object, a function, or a catalog as a whole | the sources nobody proved yet; and those whose proof is in that catalog |
 | the profile: a source added or removed | that source |
 | a version with no rows, or too many: acl drops every cache | everything, as at the start |
 
 A source whose proof is gone is asked again over all the group's roles before it is let go: another role may need it.
 So the common write under load, a grant to a role of some other group, costs this node nothing.
 
-**The worst case** is a source whose objects every role of a big group is denied one by one while they hold the
-catalog: each role is asked for every name (0.2 s a role at 20,000 names). Roles with no grant of their own below the
-catalog get one answer for each distinct set of capabilities, so only roles with object or schema grants are asked one
-by one. To be measured with 2,000 such roles before this is called done.
+Decided in `src/include/hugr_node_granted.hpp` (`PlanGranted`), asked and kept by `GrantedSources` in
+`src/acl_cluster.cpp`. The tick checks the policy's version itself, so an idle node follows too.
+
+**The worst case**: 2,000 roles of the group, each with an object grant of its own, none allowed any of a source's 20,000
+objects. Everything asked: 76 ms; after one role's grant 24 ms; after a change of one object 73 ms; nothing new 3 ms.
+(Before duckdb-acl spec 232 asked by what the grants say instead of name by name: 10 s at a tenth of both.)
 
 **The note on a grant** says nothing for such a group: its nodes attach the source by themselves.
 `acl_cluster_group_sources(g)` shows what the group holds and for which roles.
@@ -92,19 +98,19 @@ kept attached, and such SQL does not attach it. A group that needs it uses a lis
 
 ## Testing
 
-- sqllogictest: the statement and its refusals; a source reached, not reached, reached through a view, through a
-  mask; `LAZY` sources and a `LAZY` set; a chain; the default group with a role bound to none; a grant and a revoke; a
-  policy write that needs an unreached source.
-- What each kind of change asks (C++, the decision without a store): each row of the table above; and a run of random
-  grants, revokes, objects and bindings after which the kept answer equals one asked anew.
-- The tick (C++): ordinary to on demand and back as grants change; a held source left for the next tick.
-- e2e: a new grant read at once over Flight on a node that did not hold the source; after the revoke it is detached.
-- Timing: the worst case above.
+- `test/cpp/test_hugr_node_granted.cpp`: what each kind of change asks, and 20,000 looks after random grants, revokes,
+  objects, bindings and sources, the kept answer equal to one asked anew.
+- `test/sql/cluster/cluster_group_granted.test`: the statement and its refusals; a source reached by a grant, through a
+  view, through a grant's own predicate, through `DEPENDS ON`; an object denied by name; a revoke with and without
+  another role; bindings; the default group with a role bound to none; a version with no log row; a read, a policy write
+  and a chain on demand; a `LAZY` set; reset.
+- `test/e2e/bootstrap/run.sh` 17d: two nodes let go a source nobody is granted, both read a new grant's at once and keep
+  it, and let it go after the revoke.
 
-## Open question
+## The owner's decision
 
-Whether `GRANTED` is what a group without a set gets. Proposed: no, a group asks for it. The limits above would
-otherwise detach a source that a node uses today without any grant showing it.
+`GRANTED` is not what a group without a set gets: a group asks for it. The limits above would otherwise detach a source
+that a node uses today without any grant showing it.
 
 ## Alternatives considered
 

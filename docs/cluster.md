@@ -35,7 +35,8 @@ CLUSTER ATTACH '<path>' AS <alias> (TYPE <type> [, SECRET <secret>] [, <option> 
 CLUSTER DETACH <alias> [CASCADE] [FORCE] [IN GROUP <group>]
 CLUSTER SET <setting> = | TO <value> [IN GROUP <group>]
 CLUSTER RESET <setting> [IN GROUP <group>]
-CLUSTER SET SOURCES (<alias>, …) | ALL [LAZY [IDLE '<interval>']] IN GROUP <group>
+CLUSTER SET SOURCES (<alias>, …) [LAZY [IDLE '<interval>']] IN GROUP <group>
+CLUSTER SET SOURCES ALL LAZY [IDLE '<interval>'] | GRANTED [LAZY [IDLE '<interval>']] IN GROUP <group>
 CLUSTER RESET SOURCES IN GROUP <group>
 CLUSTER ADD SCRIPT <name> BEFORE SOURCES | AFTER SOURCE <alias> | AFTER SOURCES AS '<sql>'
         [ON ERROR FAIL NODE | CONTINUE | DETACH SOURCE | RETRY] [IN GROUP <group>] [COMMENT '<text>']
@@ -108,10 +109,33 @@ them every source again.
   - A source in a `DEPENDS ON` chain (one that loads through another, or one another loads through) is attached at
     once all the same, and so is the secrets service.
   - A set's `IDLE` replaces a source's own; a set that states none keeps it.
-  - Write `ALL LAZY` with an `IDLE`: a policy write on such a node attaches every lazy source for its probes, and
-    without an idle time they then stay attached.
+  - Write `ALL LAZY` with an `IDLE`: a policy write on such a node attaches the lazy sources it probes, and without an
+    idle time they then stay attached.
   - `ALL` is written only with `LAZY`: every source attached at once is what `RESET SOURCES` gives.
   - A node of an `ALL` group is not partial, so it writes the policy: its probes attach the lazy sources first.
+
+- **By the grants** (spec 071). `CLUSTER SET SOURCES GRANTED IN GROUP etl` makes the group's nodes hold the sources its
+  roles are granted, and no more. There is no list to keep: the nodes follow the grants.
+
+  | The source | What a node of the group does |
+  |---|---|
+  | a role of the group reaches it | attached at the start and by the tick, or as its own `LAZY` says |
+  | a reached source `DEPENDS ON` it | attached with it |
+  | no role of the group reaches it | attached by a statement or a policy write that needs it, detached after a minute without one |
+  | the secrets service (`TYPE tresor`) | always attached |
+
+  - **The group's roles** are those bound to it. The default group's are also every role with a grant on a catalog
+    that is bound to no group.
+  - **A new grant works at once**: the role's first statement attaches the source if the tick has not yet.
+  - **After a revoke** the source goes about a minute after the tick that sees it, once no statement and no open
+    transaction uses it. A node detaches a source with a plain `DETACH`; a script that ran after its attach is not
+    undone, and runs again at the next attach.
+  - **`GRANTED LAZY [IDLE '30 min']`** attaches the granted sources on demand too, as `ALL LAZY` does for all.
+  - **The node is not partial**: it writes the policy.
+  - **What the grants do not show** is not held: a physical function that reads a source, a `GRANT SOURCE`, a physical
+    view that reads another source, the operator's own SQL and `ACL NATIVE`. The last two do not attach such a source
+    either. A group that needs one uses a list, or no set.
+  - If the policy cannot be read, the node keeps the sources it holds.
 
 - **What a group's roles reach.** `platform.group_sources(['<group>'])` (the cluster bundle's, in FROM; unprefixed
   `acl_cluster_group_sources`) answers one row per source that the group's roles reach or that its set lists. Its
@@ -158,8 +182,8 @@ those roles can see (`CLUSTER SET SOURCES … IN GROUP`, above).
     attached (<class>)`. Only the error's class is shown, never its text, and the principal is not told the source's
     name. The node's log names it: `hugr_node: lazy source <alias> could not be attached (<class>)`.
   - A statement decided earlier (a prepared one, a later statement of its batch) attaches it again before it runs.
-  - A policy write and `platform.check_catalog` / `check_grant` attach every lazy source first: their probes read
-    the sources.
+  - A policy write attaches the lazy sources it probes: those its text names, and those the object it grants reads, or
+    else anything in the catalog it is about. `platform.check_catalog` / `check_grant` attach every one.
   - A listing never wakes a source: it is listed `not attached`. Until a statement reads the source, an object read
     live from it (no declared column list) is listed without columns. A client that loads the catalog whole (a
     quack client) sees it that way, so declare the columns of the objects such a source holds.
@@ -172,7 +196,7 @@ those roles can see (`CLUSTER SET SOURCES … IN GROUP`, above).
   no transaction uses it. A running statement or an open transaction keeps it attached, and the next tick tries
   again. Without `IDLE` it stays attached until the node stops. Only what the node took is detached: a source it
   attached on demand or from the profile, never one attached by hand under the alias (`ACL NATIVE`: drift).
-- **A lazy source attaches alone.** `LAZY` with `DEPENDS ON` is refused, so is a source that depends on a lazy one,
+- **A source marked lazy attaches alone.** `LAZY` with `DEPENDS ON` is refused, so is a source that depends on a lazy one,
   and so is marking lazy a source others depend on. The secrets service (`TYPE tresor`) is never lazy.
 - **The interval is duckdb's** (`CAST('<interval>' AS INTERVAL)`), at least a minute. `IDLE` without `LAZY` does not
   read, nor does `IDLE ''`. The item's spec carries `lazy` and `idle_seconds`. Writing the source again with other marks (or none)

@@ -30,6 +30,7 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/http/http_util.hpp"
@@ -2048,6 +2049,9 @@ void Converge(DatabaseInstance &db, acl::PolicyStore &store, const AgentEnvironm
 				// reported, never a block on the version applied: the rest of the profile holds
 				decision.pending.push_back({item.kind, item.name, "error", held->second.why});
 				continue;
+			}
+			if (DatabaseManager::Get(db).GetDatabase(Identifier(item.name))) {
+				continue; // spec 071: a statement attached it since the drift was read - its note is the next tick's
 			}
 		}
 		auto error = ApplyHot(db, item, env.pod);
