@@ -204,8 +204,14 @@ with it, and the scripts after it run once it attaches.
 - **A server that does not answer.** The start script sets `PGCONNECT_TIMEOUT` to 10 seconds, unless the pod's
   environment has it. A `connect_timeout` in the source's own secret or connection string wins.
 - **A node that was killed** leaves its connections open at a PostgreSQL server until the server notices, two hours by
-  default. Give a server that nodes read a short `tcp_keepalives_idle` and a `max_connections` for all the group's nodes:
-  each source keeps a pool of its own on every node (`pg_pool_max_connections`).
+  default, and with them the locks of a transaction it was in.
+  - For the policy catalog the node asks for less itself (spec 073): its sessions there carry `tcp_keepalives_idle=10`,
+    `tcp_keepalives_interval=5` and `tcp_keepalives_count=3`, so the server ends them within about 25 seconds. A
+    `path` with `options` of its own, or written as a URI, is attached as written: give it the three. PgBouncer in
+    between needs `options` in its `ignore_startup_parameters`, and the three on its own connections to the server.
+  - A source's server is its administrator's. Give one that nodes read or write, a DuckLake's metadata above all, the
+    same three settings, and a `max_connections` for all the group's nodes: each source keeps a pool of its own on
+    every node (`pg_pool_max_connections`).
 `hugr_node_bootstrap_plan('<document>')` shows the statements a document would run, and `hugr_node_profile_statements()`
 shows the ones that apply this node's profile - both run nothing.
 

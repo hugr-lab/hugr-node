@@ -32,7 +32,7 @@ SELECT step, sql FROM hugr_node_bootstrap_plan('{"version": 1, "node_group": "an
 3 bootstrap document	SELECT content FROM read_text('https://cp.example/v1/bootstrap')
 5 policy catalog	INSTALL "postgres_scanner" FROM platform
 5 policy catalog	LOAD "postgres_scanner" FROM platform
-5 policy catalog	ATTACH '' AS hugr_policy (TYPE postgres, SECRET "policy_catalog")
+5 policy catalog	ATTACH 'options=''-c tcp_keepalives_idle=10 -c tcp_keepalives_interval=5 -c tcp_keepalives_count=3''' AS hugr_policy (TYPE postgres, SECRET "policy_catalog")
 5 policy catalog	SET GLOBAL acl_node_group = 'analytics'
 5 policy catalog	SELECT acl_use_db('hugr_policy', 'acl')
 6 profile	-- each item of acl_cluster_effective() in its order: hugr_node_profile_statements()
@@ -83,6 +83,35 @@ WHERE step = '5 policy catalog' AND (sql LIKE 'INSTALL %' OR sql LIKE 'LOAD %' O
 5 policy catalog	INSTALL "mssql" FROM platform
 5 policy catalog	LOAD "mssql" FROM platform
 5 policy catalog	ATTACH '' AS hugr_policy (TYPE mssql, SECRET "s")
+
+# spec 073: the catalog's PostgreSQL is asked to find a dead node's connection out soon - beside what the path says, and
+# never over options of the path's own, nor in a URI
+query I
+SELECT sql FROM hugr_node_bootstrap_plan('{"version": 1, "extensions": {"repository": "platform", "sources": ["core"]},
+  "catalog": {"type": "postgres", "path": "connect_timeout=5", "secret": "s"}}',
+  environment := '{"HUGR_TRESOR": "t", "HUGR_IDENTITY_ISSUER": "i", "HUGR_IDENTITY_CLIENT_ID": "c",
+  "HUGR_IDENTITY_PRIVATE_KEY_FILE": "/k", "HUGR_CONTROL_PLANE": "https://cp", "HUGR_FLIGHT": "grpc://localhost:1"}')
+WHERE sql LIKE 'ATTACH %hugr_policy%';
+----
+ATTACH 'connect_timeout=5 options=''-c tcp_keepalives_idle=10 -c tcp_keepalives_interval=5 -c tcp_keepalives_count=3''' AS hugr_policy (TYPE postgres, SECRET "s")
+
+query I
+SELECT sql FROM hugr_node_bootstrap_plan('{"version": 1, "extensions": {"repository": "platform", "sources": ["core"]},
+  "catalog": {"type": "postgres", "path": "options=''-c search_path=x''", "secret": "s"}}',
+  environment := '{"HUGR_TRESOR": "t", "HUGR_IDENTITY_ISSUER": "i", "HUGR_IDENTITY_CLIENT_ID": "c",
+  "HUGR_IDENTITY_PRIVATE_KEY_FILE": "/k", "HUGR_CONTROL_PLANE": "https://cp", "HUGR_FLIGHT": "grpc://localhost:1"}')
+WHERE sql LIKE 'ATTACH %hugr_policy%';
+----
+ATTACH 'options=''-c search_path=x''' AS hugr_policy (TYPE postgres, SECRET "s")
+
+query I
+SELECT sql FROM hugr_node_bootstrap_plan('{"version": 1, "extensions": {"repository": "platform", "sources": ["core"]},
+  "catalog": {"type": "postgres", "path": "postgresql://db/policy", "secret": "s"}}',
+  environment := '{"HUGR_TRESOR": "t", "HUGR_IDENTITY_ISSUER": "i", "HUGR_IDENTITY_CLIENT_ID": "c",
+  "HUGR_IDENTITY_PRIVATE_KEY_FILE": "/k", "HUGR_CONTROL_PLANE": "https://cp", "HUGR_FLIGHT": "grpc://localhost:1"}')
+WHERE sql LIKE 'ATTACH %hugr_policy%';
+----
+ATTACH 'postgresql://db/policy' AS hugr_policy (TYPE postgres, SECRET "s")
 
 # a list entry without a source: duckdb's own, as without a list
 query I
