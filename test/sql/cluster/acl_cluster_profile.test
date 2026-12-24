@@ -426,6 +426,14 @@ ACL ROLE "ops_cluster" CLUSTER SET acl_flight_ingest_idle = 600;
 statement ok
 ACL ROLE "ops_cluster" CLUSTER SET acl_node_admit_memory = 0.9;
 
+# duckdb-acl 236's reserve of the container's memory is too
+statement ok
+ACL ROLE "ops_cluster" CLUSTER SET acl_node_memory_reserve = 0.1;
+
+# ... and 238's life of a prepared statement
+statement ok
+ACL ROLE "ops_cluster" CLUSTER SET acl_flight_prepared_lifetime = 3600;
+
 # spec 052: duckdb-acl 188's Flight message bound and 190's lineage ring are tuning; 190's audit queue and ring are
 # the audit's - a cluster admin who shrinks them drops events - so passthrough's, as acl_audit_level is
 statement ok
