@@ -23,6 +23,38 @@ placed; `manage` and `passthrough` are placed like anyone.
   part of the profile first.
 - **Names compare as written**: `General` is not `general`, in `acl_node_group` as in the bindings.
 
+## The profile in files
+
+The profile can be kept in a repository, as a policy set of duckdb-acl (spec 074; "Keeping a policy in files" there):
+
+```sql
+ACL ADMIN CREATE POLICY SET nodes CONTAINS (bootstrap);
+ACL ADMIN PLAN POLICY SET nodes FROM (SELECT 'sql' AS kind, filename AS file, content AS sql FROM read_text('nodes/*.sql'));
+ACL ADMIN SYNC POLICY SET nodes FROM (…the same…);
+```
+
+```sql
+-- nodes/etl.sql
+CLUSTER INSTALL EXTENSION mssql FROM community;
+CLUSTER ATTACH '' AS sales_pg (TYPE postgres, SECRET sales_pg);
+CLUSTER SET threads = 8 IN GROUP etl;
+CLUSTER ADD SCRIPT 20_views AFTER SOURCE sales_pg AS 'CREATE VIEW …';
+CLUSTER SET SOURCES (sales_pg) IN GROUP etl;
+```
+
+- The files state what there is: `INSTALL EXTENSION`, `ATTACH`, `SET`, `ADD SCRIPT`. An item taken out of them is a
+  removal in the plan. A clause left out - a version, a comment - is not kept from before.
+- A plan changes nothing: no source is attached, no extension fetched.
+- A sync fetches its extensions first and writes nothing if one fails. Then it is one version of the profile. Every node,
+  the one that ran it included, takes new sources and extensions at its next tick; the plan says what waits for a
+  restart or a drain.
+- **A virtual table over a new source comes in a later sync**: its columns are read from the source, which no node has
+  attached yet.
+- A source that the policy reads, that another depends on, or that a script follows is removed only together with them.
+- The files name a source that others depend on before them.
+- It needs the `cluster` bundle, with the right to the set too. The bundle's settings are the only ones it sets.
+- A node that attaches only a part of the sources refuses a sync, as any write of the policy.
+
 ## Cluster profile
 
 ```sql

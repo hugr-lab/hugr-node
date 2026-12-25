@@ -1,6 +1,6 @@
 # Spec 074: the cluster profile in a policy set
 
-- **Status**: draft
+- **Status**: implemented (with duckdb-acl's part of spec 239)
 - **Date**: 2026-12-25
 - **Author**: the agent; the owner asked for the nodes' bootstrap in policy as code (2026-12-24)
 - **Builds on**: duckdb-acl spec 239 (policy sets), specs 006, 035, 047, 056
@@ -46,6 +46,7 @@ CLUSTER SET SOURCES (sales_pg) IN GROUP etl;
   items that differ carry it. A sync that changes no item leaves it as it is.
 - **The writing node is as any other**: every node takes a hot item at its next tick. The plan's note says which lines
   wait for a restart or a drain.
+- **A table over a new source is a later sync's**: its columns are read from the source, which no node has yet.
 - **Rights**: the `cluster` bundle, as for the statement alone, beside the right to the set. A right to a set does not
   replace it, and the settings the bundle may not set stay passthrough's.
 - **Removals** run the refusing forms: `DETACH` without `CASCADE` or `FORCE`. A source the policy still reads through is

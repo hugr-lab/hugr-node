@@ -802,6 +802,17 @@ for node in a b; do
 done
 echo "ok: a hot ATTACH reached both nodes within a tick, reported applied at version $HOT"
 
+# spec 074: a source a policy set's sync writes is no node's yet - both take it at their tick, the writer's as well
+operator_sql "ACL ADMIN CREATE POLICY SET e2e_nodes CONTAINS (bootstrap);" \
+	"ACL ADMIN SYNC POLICY SET e2e_nodes '{\"kind\": \"sql\", \"sql\": \"CLUSTER ATTACH '':memory:'' AS e2e_set (TYPE duckdb)\"}';" \
+	"ACL ADMIN DROP POLICY SET e2e_nodes;" >/dev/null
+for node in a b; do
+	synced() { grep -q "tick: source e2e_set applied" "$TMP/node-$node.log"; }
+	wait_for 20 synced || fail "node $node did not take the source of the policy set's sync on its tick"
+done
+operator_sql "ACL ADMIN CLUSTER DETACH e2e_set;" >/dev/null
+echo "ok: a source written by a policy set's sync reached both nodes within a tick"
+
 # re-pointed to the same type: the drift cannot tell (one type), the node can - it is not what the node attached
 operator_sql "ACL ADMIN CLUSTER ATTACH '$TMP/e2e_hot2.duckdb' AS e2e_hot (TYPE duckdb);" >/dev/null
 for label in hugr-node-e2e-a hugr-node-e2e-b; do
