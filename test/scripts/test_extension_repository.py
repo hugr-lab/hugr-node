@@ -14,6 +14,9 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCRIPT = os.path.join(ROOT, "scripts", "extension_repository.py")
+sys.path.insert(0, os.path.dirname(SCRIPT))
+from extension_repository import kept_releases, pinned_version  # noqa: E402
+
 failures = []
 
 
@@ -147,6 +150,24 @@ def main():
         r = run("sign", "--pub-out", os.path.join(bad_dir, "k.pem"), "--out", bad_dir,
                 loadable(bad_dir, "hugr_node", "", "linux_amd64"))
         check(r.returncode != 0 and "no usable version" in r.stderr, "sign refuses a loadable without a version")
+
+    # kept: the newest, and what a released chart pins, within the site's room
+    values = """hugr-platform:
+  platform:
+    spec:
+      node:
+        # hugr_node: e.g. {source: hugr, version: v0.0.1}
+        image: ghcr.io/hugr-lab/hugr-node:v0.6.2
+        extension: {source: hugr, version: v0.6.2}
+"""
+    check(pinned_version(values) == "v0.6.2", "a chart's pin is read from its values, not from a comment")
+    check(pinned_version("extension: {source: kista}\n") is None, "a chart of another source pins nothing")
+    listed = [f"v0.6.{n}" for n in range(17, 0, -1)]
+    keep, dropped = kept_releases(listed, {"v0.6.2", "v0.6.16"}, 4, 9)
+    check(keep == ["v0.6.17", "v0.6.16", "v0.6.15", "v0.6.14", "v0.6.2"] and not dropped,
+          "a release out of the newest stays while a released chart pins it")
+    keep, dropped = kept_releases(listed, {"v0.6.9", "v0.6.5", "v0.6.2"}, 4, 6)
+    check(keep[4:] == ["v0.6.9", "v0.6.5"] and dropped == ["v0.6.2"], "past the site's room the oldest pin goes, named")
 
     print("PASS" if not failures else f"FAIL: {len(failures)}")
     sys.exit(1 if failures else 0)

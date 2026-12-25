@@ -38,8 +38,9 @@ repository/hugr_node/<tag>/<duckdb>/<platform>/hugr_node.duckdb_extension.gz    
 
 - **Layout.** duckdb's own templates, the unversioned and the versioned one, which the orchestrator's fetcher reads
   (`ExtensionURL`). `<tag>` is the release's tag, which is also the extension's footer version.
-- **What is kept.** The last five releases, for linux_amd64 and linux_arm64. A Pages deployment replaces the whole
-  site, so each publish builds it again from those releases' assets. Nothing accumulates in git.
+- **What is kept.** The last five releases, and every older one a released chart of hugr-platform pins, for linux_amd64
+  and linux_arm64: a chart that was released must go on installing. A Pages deployment
+  replaces the whole site, so each publish builds it again from those releases' assets. Nothing accumulates in git.
 
 ### Signing: a key per release, never stored
 
@@ -93,7 +94,9 @@ made per release has nothing to rotate, nothing to leak and no person tied to it
 - **The release workflow** has a job `repository` on every run, after the builds:
   - it signs both loadables with a fresh key;
   - on a tag, it takes the signed files and the key of the last four releases that have them (`gh release download`;
-    releases from before this spec are skipped);
+    releases from before this spec are skipped), and of the ones hugr-platform's released charts pin (`kept`, reading
+    `charts/hugr/values.yaml` at each of its tags; added 2026-12-25, when charts v0.2.0 no longer installed: its v0.6.2
+    had left the site);
   - it builds the site and runs `verify`;
   - it uploads the signed files (`repository-signed`) and, on a tag only, the site as the Pages artifact.
 
@@ -105,7 +108,9 @@ made per release has nothing to rotate, nothing to leak and no person tied to it
 - **Hidden files.** `actions/upload-pages-artifact@v3` packs `.well-known/` and `.nojekyll`; v4 would leave them out
   unless told.
 - **Size.** A release is about 73 MB, both platforms gzipped. The newest release is stored twice (unversioned and
-  versioned), so five releases make about 440 MB, under Pages' 1 GB; each file is about 37 MB, under its 100 MB.
+  versioned), so five releases make about 440 MB, under Pages' 1 GB; each file is about 37 MB, under its 100 MB. With the
+  charts' pins at most ten releases stay (about 860 MB at v0.6.17's 78 MB); past that the oldest pin goes, with a
+  warning. More needs another place to serve them from.
 - **Checked against duckdb v2.0.1 itself.** A locally built `hugr_node` signed by `sign`, in a site from `site`:
   - duckdb's own `CREATE EXTENSION REPOSITORY ... WITH PREFIX '<site>/repository'` read the key from the document;
   - `INSTALL hugr_node FROM` it succeeded;

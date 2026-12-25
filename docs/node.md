@@ -55,7 +55,8 @@ A release (a tag `v*`, spec 008) publishes `ghcr.io/hugr-lab/hugr-node:<tag>` fo
       private one goes with the job. `.well-known/duckdb-extension-repo.json` lists the public keys of the releases it
       keeps.
     - **Its layout**: the newest release at `<duckdb>/<platform>/hugr_node.duckdb_extension.gz`, and each of the last
-      five at `hugr_node/<tag>/<duckdb>/<platform>/hugr_node.duckdb_extension.gz`. The tag is the footer's version.
+      five, with those a released chart of hugr-platform pins, at
+      `hugr_node/<tag>/<duckdb>/<platform>/hugr_node.duckdb_extension.gz`. The tag is the footer's version.
     - `scripts/extension_repository.py sign | site | verify` makes it. It also makes a repository from a dry run's
       dist (a commit's build), as hugr-platform's demo does.
   - `scripts/publish_to_kista.sh <kista> <config> <tenant/channel> <files>` seeds a dev or test kista with them, a

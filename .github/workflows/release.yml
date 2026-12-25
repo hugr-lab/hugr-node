@@ -184,8 +184,9 @@ jobs:
           exit 1
 
   # spec 058: hugr_node as an extension repository in duckdb's protocol - signed with a key made for this release
-  # alone (its public half kept, the private one gone with the job), the site built from this release and the four
-  # before it, and checked. Every run builds and checks it; only a tag's is uploaded for the `pages` job to deploy
+  # alone (its public half kept, the private one gone with the job), the site built from this release, the four
+  # before it and those a released chart of hugr-platform pins, and checked. Every run builds and checks it; only a
+  # tag's is uploaded for the `pages` job to deploy
   repository:
     name: Repository (signed, checked)
     needs: build
@@ -216,25 +217,26 @@ jobs:
             dist/dist-*/hugr_node.duckdb_extension
           echo "version=$version" >>"$GITHUB_OUTPUT"
 
-      - name: The site - this release and, on a tag, the four releases before it
+      - name: The site - this release and, on a tag, the four before it and the released charts' own
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           releases=(--release "${{ steps.sign.outputs.version }}=signed")
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            kept=0
-            for tag in $(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 50 \
-                --json tagName --jq '.[].tagName'); do
-              [ "$tag" != "$GITHUB_REF_NAME" ] || continue
-              # a release before spec 058 has no signed files: skipped. One that has them is downloaded or the job
-              # fails - a release dropped by a passing error would take its versioned path off the site
-              assets="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
-              grep -qx "hugr_node-$tag.pem" <<<"$assets" || continue
+            # the releases with signed files (one before spec 058 has none), newest first; no pipe, so a failed answer
+            # fails the job
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '
+              .[] | select(.draft | not) | .tag_name as $t
+              | select($t != env.GITHUB_REF_NAME and any(.assets[]; .name == "hugr_node-\($t).pem")) | $t' \
+              >signed-releases
+            # a chart that was released must go on installing: the hugr_node it pins stays
+            python3 scripts/extension_repository.py kept --charts hugr-lab/hugr-platform <signed-releases >kept-releases
+            echo "kept: $(tr '\n' ' ' <kept-releases)"
+            for tag in $(cat kept-releases); do
+              # downloaded, or the job fails: a release dropped by a passing error would take its path off the site
               gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "previous/$tag" \
                 --pattern 'hugr_node-*.duckdb_extension.gz' --pattern "hugr_node-$tag.pem"
               releases+=(--release "$tag=previous/$tag")
-              kept=$((kept + 1))
-              [ "$kept" -lt 4 ] || break
             done
           fi
           python3 scripts/extension_repository.py site --out site "${releases[@]}"
