@@ -2,13 +2,13 @@
 // hugr_node_engine.hpp - the engine against the pod (spec 010)
 //
 // A node sizes DuckDB from its container, not from the machine: the defaults it sets from the container's limits
-// (memory_limit 80% of the pod's memory - DuckDB's own ratio of a machine -, threads the size's thread count or else
-// its CPU (spec 060), max_temp_directory_size 90% of the spill volume), and the ceilings a profile item for one of
-// those settings is cut to (90% of the memory, the same threads, 90% of the volume) - past memory and spill the pod
-// is OOM-killed or evicted with every session on it; a thread count is a bound the platform sets. Pure: the pod's
-// numbers in, settings out; a memory string is parsed by the caller (duckdb's own parser) and handed in as bytes - a
-// value that is no finite amount (unlimited, a percentage) is handed in as the most there is, so the ceiling cuts it.
-// Every rule is simulated in test/cpp/test_hugr_node_engine.cpp.
+// (memory_limit what the pod's memory leaves once the memory outside duckdb's pool has its room (spec 075), threads the
+// size's thread count or else its CPU (spec 060), max_temp_directory_size 90% of the spill volume), and the ceilings a
+// profile item for one of those settings is cut to (90% of the memory, the same threads, 90% of the volume) - past
+// memory and spill the pod is OOM-killed or evicted with every session on it; a thread count is a bound the platform
+// sets. Pure: the pod's numbers in, settings out; a memory string is parsed by the caller (duckdb's own parser) and
+// handed in as bytes - a value that is no finite amount (unlimited, a percentage) is handed in as the most there is, so
+// the ceiling cuts it. Every rule is simulated in test/cpp/test_hugr_node_engine.cpp.
 //===----------------------------------------------------------------------===//
 
 #pragma once
@@ -51,6 +51,19 @@ inline EngineQuantity EngineSettingOf(const std::string &name) {
 
 static constexpr uint64_t MEBIBYTE = 1024ULL * 1024ULL;
 
+//! spec 075: a node holds memory duckdb's pool does not count - the extensions, the policy, the connections, gRPC, the
+//! allocator's slack - mostly of one size whatever the pod's: 2.4-2.5 GB were measured under big reads. A pool that
+//! fills (duckdb keeps the files it read) beside it took the pod to its limit, where the kernel drops the binary's own
+//! pages and reads them back without end: the node hangs, and is not even OOM-killed. So the pool is 90% of the pod
+//! less this room, 80% at most (DuckDB's own ratio of a machine) and half of a small pod
+static constexpr uint64_t OUTSIDE_THE_POOL = 2560 * MEBIBYTE;
+
+inline uint64_t PoolDefault(uint64_t pod_memory) {
+	auto most = pod_memory / 10 * 8, least = pod_memory / 2, usable = pod_memory / 10 * 9;
+	auto pool = usable > OUTSIDE_THE_POOL ? usable - OUTSIDE_THE_POOL : 0;
+	return pool > most ? most : (pool < least ? least : pool);
+}
+
 //! A byte count as the setting is written: whole MiB, rounded down
 inline std::string MebibytesOf(uint64_t bytes) {
 	return std::to_string(bytes / MEBIBYTE) + "MiB";
@@ -75,7 +88,7 @@ inline uint64_t PodThreads(const PodResources &pod) {
 inline std::vector<EngineSetting> EngineDefaults(const PodResources &pod) {
 	std::vector<EngineSetting> out;
 	if (pod.memory > 0) {
-		out.push_back({"memory_limit", MebibytesOf(pod.memory / 10 * 8)});
+		out.push_back({"memory_limit", MebibytesOf(PoolDefault(pod.memory))});
 	}
 	if (PodThreads(pod) > 0) {
 		out.push_back({"threads", std::to_string(PodThreads(pod))});

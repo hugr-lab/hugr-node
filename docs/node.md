@@ -287,7 +287,8 @@ as `tresor.session_audience`). `HUGR_POD_*` and `HUGR_TEMP_*` work without an or
   - `platform_admin` holds `passthrough`: it hands out administration and has `ACL NATIVE`, the break-glass door. Give
     the administrators' claim value to few.
 - **The engine follows the pod.**
-  - The defaults: `memory_limit` at 80% of the pod's memory, `threads` at `HUGR_POD_THREADS` or else its CPU,
+  - The defaults: `memory_limit` at 90% of the pod's memory less 2.5 GiB for what a node holds outside duckdb's pool -
+    at most 80% of the pod, at least half of it (spec 075) -, `threads` at `HUGR_POD_THREADS` or else its CPU,
     `max_temp_directory_size` at 90% of the spill volume.
   - A profile item for one of them wins, but is cut to a ceiling: 90% of the memory, the same threads, 90% of the
     volume. A value that is no amount (`-1`, `none`, `95%`) is cut to the ceiling too.
