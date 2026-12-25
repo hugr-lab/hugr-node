@@ -70,6 +70,8 @@ CLUSTER SET SOURCES (sales_pg) IN GROUP etl;
 - Without the `cluster` bundle each line is refused, with the right to the set too.
 - A source removed while a table reads it, or a script follows it, is refused; removed with them in one sync, it goes.
 - Another node attaches the source at its tick.
+- A backup restored into a new policy has the same profile under a later version; an orchestrator that refuses an
+  extension leaves the new policy empty (`cluster_policy_backup.test`, `test_acl_cluster_policy_set.cpp`).
 
 ## Alternatives
 
