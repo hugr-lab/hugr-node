@@ -98,6 +98,8 @@ int main() {
 			Check(fake.asked.size() == 1 && Contains(fake.asked[0], "\"update\":true"), "another version is an update");
 			auto held = One(con, "SELECT \"class\" || ' ' || spec FROM acl_cluster_items()");
 			Check(Contains(held, "restart ") && Contains(held, "v10"), "the item: " + held);
+			auto said = One(con, "SELECT entry FROM acl_export_policy('nodes', '', 'sql')");
+			Check(said == "CLUSTER INSTALL EXTENSION \"postgres_scanner\" VERSION 'v10' FROM \"core\";", said);
 		});
 
 		Scenario("a source the platform does not list is a refusal of the plan", [&] {

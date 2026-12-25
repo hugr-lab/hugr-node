@@ -416,7 +416,7 @@ string DeleteItem(CatalogBackend &catalog, const string &scope, const string &ki
 }
 
 //! hugr-node spec 035: the aliases a group's `sources` item names (its spec `{"names": [...]}`)
-case_insensitive_set_t SourceSetNames(const string &spec) {
+vector<string> SourceSetList(const string &spec) {
 	using namespace duckdb_yyjson; // NOLINT
 	auto doc = yyjson_read(spec.c_str(), spec.size(), 0);
 	auto list = doc ? yyjson_obj_get(yyjson_doc_get_root(doc), "names") : nullptr;
@@ -426,16 +426,21 @@ case_insensitive_set_t SourceSetNames(const string &spec) {
 		}
 		throw InvalidInputException("acl cluster: a group's source set is not readable");
 	}
-	case_insensitive_set_t names;
+	vector<string> names;
 	size_t i, n;
 	yyjson_val *value;
 	yyjson_arr_foreach(list, i, n, value) {
 		if (yyjson_is_str(value)) {
-			names.insert(yyjson_get_str(value));
+			names.push_back(yyjson_get_str(value));
 		}
 	}
 	yyjson_doc_free(doc);
 	return names;
+}
+
+case_insensitive_set_t SourceSetNames(const string &spec) {
+	auto list = SourceSetList(spec);
+	return case_insensitive_set_t(list.begin(), list.end());
 }
 
 string JsonField(const string &json, const char *field);
@@ -983,8 +988,28 @@ vector<std::pair<string, string>> TakeAppliedHere(DatabaseInstance &db) {
 	return out;
 }
 
-vector<string> ClusterItemApplyStatements(const PolicyStore::ClusterItem &item) {
+//! The ATTACH of a source item
+static string SourceAttach(const PolicyStore::ClusterItem &item, const string &lineage) {
 	using namespace duckdb_yyjson; // NOLINT
+	vector<std::pair<string, string>> options;
+	auto doc = yyjson_read(item.spec.c_str(), item.spec.size(), 0);
+	if (!doc) {
+		throw InvalidInputException("acl cluster: source \"%s\" has an unreadable spec", item.name);
+	}
+	auto opts = yyjson_obj_get(yyjson_doc_get_root(doc), "options");
+	if (opts && yyjson_is_obj(opts)) {
+		size_t idx, max;
+		yyjson_val *key, *val;
+		yyjson_obj_foreach(opts, idx, max, key, val) {
+			options.emplace_back(yyjson_get_str(key), yyjson_is_str(val) ? yyjson_get_str(val) : "");
+		}
+	}
+	yyjson_doc_free(doc);
+	return AttachStatement(item.name, JsonField(item.spec, "path"), JsonField(item.spec, "type"),
+	                       JsonField(item.spec, "secret"), options, lineage);
+}
+
+vector<string> ClusterItemApplyStatements(const PolicyStore::ClusterItem &item) {
 	if (item.kind == "script") {
 		return {}; // spec 047: run in its place (RunClusterScripts), never as an item's statements
 	}
@@ -1002,24 +1027,64 @@ vector<string> ClusterItemApplyStatements(const PolicyStore::ClusterItem &item) 
 		        "LOAD " + Ident(item.name) + " FROM " + hugr_node::PLATFORM_REPOSITORY};
 	}
 	if (item.kind == "source") {
-		vector<std::pair<string, string>> options;
-		auto doc = yyjson_read(item.spec.c_str(), item.spec.size(), 0);
-		if (!doc) {
-			throw InvalidInputException("acl cluster: source \"%s\" has an unreadable spec", item.name);
-		}
-		auto opts = yyjson_obj_get(yyjson_doc_get_root(doc), "options");
-		if (opts && yyjson_is_obj(opts)) {
-			size_t idx, max;
-			yyjson_val *key, *val;
-			yyjson_obj_foreach(opts, idx, max, key, val) {
-				options.emplace_back(yyjson_get_str(key), yyjson_is_str(val) ? yyjson_get_str(val) : "");
-			}
-		}
-		yyjson_doc_free(doc);
-		return {AttachStatement(item.name, JsonField(item.spec, "path"), JsonField(item.spec, "type"),
-		                        JsonField(item.spec, "secret"), options, JsonField(item.spec, "lineage"))};
+		return {SourceAttach(item, JsonField(item.spec, "lineage"))};
 	}
 	throw InvalidInputException("acl cluster: profile item \"%s\" has an unknown kind \"%s\"", item.name, item.kind);
+}
+
+//! ` LAZY [IDLE '<interval>']`, '' when `spec` has no lazy mark
+static string LazyClause(const string &spec) {
+	if (JsonField(spec, "lazy") != "true") {
+		return string();
+	}
+	auto idle = JsonField(spec, "idle_seconds");
+	return " LAZY" + (idle.empty() ? string() : " IDLE " + Quoted(idle + " seconds"));
+}
+
+string ClusterItemStatement(const PolicyStore::ClusterItem &item) {
+	auto listed = [](const vector<string> &names) {
+		vector<string> out;
+		for (auto &name : names) {
+			out.push_back(Ident(name));
+		}
+		return " (" + StringUtil::Join(out, ", ") + ")";
+	};
+	auto field = [&](const char *name) {
+		return JsonField(item.spec, name);
+	};
+	string sql;
+	if (item.kind == "extension") {
+		auto version = field("version");
+		auto source = field("repository");
+		if (source.empty()) {
+			return string(); // no statement says an extension without a source
+		}
+		sql = "INSTALL EXTENSION " + Ident(item.name) + (version.empty() ? string() : " VERSION " + Quoted(version)) +
+		      " FROM " + Ident(source);
+	} else if (item.kind == "setting") {
+		// a word as the grammar reads it, never quoted
+		sql = "SET " + item.name + " = " + Quoted(field("value"));
+	} else if (item.kind == "source") {
+		auto lineage = field("lineage");
+		sql = SourceAttach(item, string()) + LazyClause(item.spec) +
+		      (lineage.empty() ? string() : " LINEAGE " + Quoted(lineage)) +
+		      (item.depends_on.empty() ? string() : " DEPENDS ON" + listed(item.depends_on));
+	} else if (item.kind == "script") {
+		auto place = field("place");
+		sql = "ADD SCRIPT " + Ident(item.name) + " " + StringUtil::Upper(StringUtil::Replace(place, "_", " ")) +
+		      (place == "after_source" ? " " + Ident(field("source")) : string()) + " AS " + Quoted(field("sql")) +
+		      " ON ERROR " + StringUtil::Upper(StringUtil::Replace(field("on_error"), "_", " "));
+	} else if (item.kind == "sources") {
+		sql = "SET SOURCES" +
+		      (SourceSetAll(item.spec)       ? string(" ALL")
+		       : SourceSetGranted(item.spec) ? string(" GRANTED")
+		                                     : listed(SourceSetList(item.spec))) +
+		      LazyClause(item.spec);
+	} else {
+		return string();
+	}
+	return "CLUSTER " + sql + (item.scope.empty() ? string() : " IN GROUP " + Ident(item.scope)) +
+	       (item.comment.empty() ? string() : " COMMENT " + Quoted(item.comment));
 }
 
 bool ClusterBundleMaySet(const string &name) {
@@ -3751,6 +3816,7 @@ void RegisterAclCluster(ExtensionLoader &loader, const shared_ptr<PolicyStore> &
 	node->node_traits.node_group_known = [node]() {
 		return node->NodeGroupKnown();
 	};
+	node->node_traits.profile_sql = ClusterItemStatement;
 	node->node_traits.profile_prepare = [node](const vector<PolicyStore::ClusterItem> &items) {
 		PrepareProfile(*node, items);
 	};

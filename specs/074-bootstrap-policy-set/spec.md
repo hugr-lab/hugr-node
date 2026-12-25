@@ -52,6 +52,10 @@ CLUSTER SET SOURCES (sales_pg) IN GROUP etl;
 - **Removals** run the refusing forms: `DETACH` without `CASCADE` or `FORCE`. A source the policy still reads through is
   not removed, and the plan names what reads it.
 
+- **An export** (`EXPORT POLICY SET nodes [AS SQL]`) says each item as the statement that states it
+  (`ClusterItemStatement`), a file per group. An interval comes in seconds. An extension written before it named a
+  source has no statement and is left out with a note. Synced into an empty profile it is the same rows.
+
 ## Two sides
 
 - duckdb-acl: the part's name, the facts and removals of `cluster_items` / `cluster_deps`, the second version, a seam for

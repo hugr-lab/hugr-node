@@ -51,7 +51,9 @@ CLUSTER SET SOURCES (sales_pg) IN GROUP etl;
 - **A virtual table over a new source comes in a later sync**: its columns are read from the source, which no node has
   attached yet.
 - A source that the policy reads, that another depends on, or that a script follows is removed only together with them.
-- The files name a source that others depend on before them.
+- The order of the lines does not matter: a source may stand before the one it depends on.
+- `EXPORT POLICY SET nodes AS SQL` writes the profile that stands as such files, one per group.
+  An extension kept without a source is left out, with a note.
 - It needs the `cluster` bundle, with the right to the set too. The bundle's settings are the only ones it sets.
 - A node that attaches only a part of the sources refuses a sync, as any write of the policy.
 
