@@ -41,6 +41,21 @@ memory 92% of the time.
 This removes the cause that was seen. It does not notice a node that hangs for another reason: the pod has no liveness
 probe, and its readiness is a TCP connect.
 
+## Checked
+
+hugr-node v0.6.17 on minikube, one node of 8 GiB and 4 threads, once with each pool: a table of 40 GB read whole to fill
+the cache, then five minutes of mixed load with four big Flight readers for 90 s and four quack readers for 60 s in it.
+
+| | pool at 80% (6.4 GiB) | this rule (4.7 GiB) |
+| --- | --- | --- |
+| the node | OOM-killed by the kernel as the quack readers began (8.0 GiB resident) | kept serving |
+| most memory resident | 8,016 MiB sampled before the kill | 6,202 MiB |
+| statements failed in the mixed load | 56 of about 28,000 | 1 (no free session on the only node) |
+
+Here the kernel killed the node; the hang seen on Azure was not reproduced. Two of the four quack readers under the new
+pool ended early: their own pod ran out of memory. The latencies of the two runs are not compared, the machine was
+shared.
+
 ## Tests
 
 - `test/cpp/test_hugr_node_engine.cpp`: the rule at 2 to 64 GiB.
