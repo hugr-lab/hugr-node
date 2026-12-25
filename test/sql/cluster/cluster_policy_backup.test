@@ -1,0 +1,96 @@
+# name: test/sql/cluster/cluster_policy_backup.test
+# description: duckdb-acl spec 239 - a policy's backup holds the cluster profile, and a new policy it is restored into has
+#   the same profile as a version of its own, which the nodes adopt
+# group: [sql]
+
+require hugr_node
+
+statement ok
+ATTACH ':memory:' AS one;
+
+statement ok
+ATTACH ':memory:' AS two;
+
+statement ok
+ATTACH ':memory:' AS three;
+
+statement ok
+SET GLOBAL acl_allow_anonymous_admin=true;
+
+statement ok
+SELECT acl_use_db('one', 'acl', true);
+
+statement ok
+ACL ADMIN CREATE RESOURCE GROUP etl;
+
+statement ok
+ACL ADMIN CREATE RESOURCE GROUP "night-jobs";
+
+statement ok
+ACL ADMIN CREATE POLICY SET nodes CONTAINS (bootstrap);
+
+statement ok
+SELECT * FROM acl_sync_policy_set($${"kind": "sql", "sql": "CLUSTER ATTACH 'dir/it''s.duckdb' AS z_archive (TYPE duckdb, READ_ONLY) COMMENT 'the ''old'' archive'; CLUSTER ATTACH 'dir/odd.duckdb' AS \"Odd name\" (READ_ONLY) LAZY IDLE '30 min' LINEAGE 'duckdb://files/odd'; CLUSTER ATTACH '' AS pg (TYPE postgres, SECRET pg_secret, SCHEMA 'public') LAZY IN GROUP etl; CLUSTER ATTACH ':memory:' AS a_overlay LINEAGE 'duckdb://overlay' DEPENDS ON (z_archive); CLUSTER SET threads = 2; CLUSTER SET memory_limit = '4GB' IN GROUP etl; CLUSTER ADD SCRIPT 10_first BEFORE SOURCES AS 'SET GLOBAL threads = 3; SELECT ''it''''s''' COMMENT 'first'; CLUSTER ADD SCRIPT 20_after AFTER SOURCE z_archive AS 'SELECT 1' ON ERROR CONTINUE; CLUSTER ADD SCRIPT 30_last AFTER SOURCES AS 'SELECT 2' ON ERROR RETRY IN GROUP etl; CLUSTER SET SOURCES (z_archive, pg, a_overlay) LAZY IDLE '1 hour' IN GROUP etl; CLUSTER SET SOURCES GRANTED IN GROUP \"night-jobs\""}$$, '', 'nodes');
+
+statement ok
+CREATE TABLE memory.main.kept AS SELECT entry FROM acl_backup_policy();
+
+# --- a policy whose profile holds something is no new one: nothing is written
+
+statement ok
+SELECT acl_use_db('three', 'acl', true);
+
+statement ok
+ACL ADMIN CLUSTER SET threads = 2;
+
+statement error
+ACL ADMIN RESTORE POLICY FROM (SELECT entry FROM memory.main.kept);
+----
+cluster_items
+
+query I
+SELECT count(*) FROM three.acl.cluster_items;
+----
+1
+
+# --- into a new one
+
+statement ok
+SELECT acl_use_db('two', 'acl', true);
+
+statement ok
+SET VARIABLE stood = acl_cluster_version();
+
+statement ok
+ACL ADMIN RESTORE POLICY FROM (SELECT entry FROM memory.main.kept);
+
+query I
+SELECT acl_cluster_version() > getvariable('stood');
+----
+true
+
+# the nodes adopt an item by its version: none is ahead of the profile's, and none is one they have seen
+
+query I
+SELECT count(*) > 0 AND bool_and("version" > getvariable('stood') AND "version" <= acl_cluster_version()) FROM two.acl.cluster_items;
+----
+true
+
+foreach table cluster_items cluster_deps
+
+query I
+SELECT count(*) FROM ((SELECT COLUMNS(lambda c: c <> 'version') FROM one.acl.{table} EXCEPT SELECT COLUMNS(lambda c: c <> 'version') FROM two.acl.{table}) UNION ALL (SELECT COLUMNS(lambda c: c <> 'version') FROM two.acl.{table} EXCEPT SELECT COLUMNS(lambda c: c <> 'version') FROM one.acl.{table}));
+----
+0
+
+endloop
+
+# the set still knows what it wrote: its own export is no difference
+
+statement ok
+CREATE TABLE memory.main.exported AS SELECT entry FROM acl_export_policy('nodes');
+
+query T
+SELECT DISTINCT action FROM acl_plan_policy_set('', 'SELECT entry FROM memory.main.exported', 'nodes');
+----
+unchanged
