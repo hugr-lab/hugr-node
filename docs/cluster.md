@@ -54,6 +54,8 @@ CLUSTER SET SOURCES (sales_pg) IN GROUP etl;
 - The order of the lines does not matter: a source may stand before the one it depends on.
 - `EXPORT POLICY SET nodes AS SQL` writes the profile that stands as such files, one per group.
   An extension kept without a source is left out, with a note.
+- `BACKUP POLICY` holds the profile too. `RESTORE POLICY` writes it into a new policy as a version of its own, after the
+  orchestrator has fetched the extensions it names; a policy whose profile holds something refuses.
 - It needs the `cluster` bundle, with the right to the set too. The bundle's settings are the only ones it sets.
 - A node that attaches only a part of the sources refuses a sync, as any write of the policy.
 

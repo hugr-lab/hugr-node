@@ -112,5 +112,19 @@ int main() {
 		Scenario("the statement alone still refuses an item that stands", [&] {
 			Refused(con, "ACL ADMIN CLUSTER INSTALL EXTENSION postgres_scanner FROM core", "already in the profile");
 		});
+
+		Scenario("a restore asks for the extensions of the backup's profile before it writes", [&] {
+			Exec(con, "CREATE TABLE memory.main.kept AS SELECT entry FROM acl_backup_policy()");
+			Exec(con, "ATTACH ':memory:' AS fresh");
+			Exec(con, "SELECT acl_use_db('fresh','acl',true)");
+			const std::string restore = "ACL ADMIN RESTORE POLICY FROM (SELECT entry FROM memory.main.kept)";
+			fake.Reset({{502, "the signature of postgres_scanner does not verify"}});
+			Refused(con, restore, "does not verify");
+			Check(items() == "0" && One(con, "SELECT count(*) FROM fresh.acl.policy_sets") == "0", "nothing written");
+			fake.Reset({{200, "{}"}});
+			Exec(con, restore);
+			Check(items() == "1" && fake.asked.size() == 1 && Contains(fake.asked[0], "\"version\":\"v10\""),
+			      "asked once, then written: " + (fake.asked.empty() ? std::string() : fake.asked[0]));
+		});
 	});
 }
