@@ -316,6 +316,15 @@ unique_ptr<QueryResult> NodeQuery(DatabaseInstance &db, const string &sql) {
 	return result;
 }
 
+//! spec 074: what a write of the profile does on this node before it commits - nothing on the working copy of a load or
+//! a plan (duckdb-acl specs 234, 239), whose rows alone are read: there the nodes take the item at their next tick
+std::function<void(int64_t)> UnlessCopy(const PolicyStore &store, std::function<void(int64_t)> apply) {
+	if (store.OnWorkingCopy()) {
+		return nullptr;
+	}
+	return apply;
+}
+
 bool NodeHasDatabase(DatabaseInstance &db, const string &alias) {
 	auto result = NodeQuery(db, "SELECT 1 FROM duckdb_databases() WHERE database_name = " + Quoted(alias));
 	return result->RowCount() > 0;
@@ -851,6 +860,9 @@ vector<string> DetachIdleLazySources(DatabaseInstance &db, const std::set<string
 }
 
 void RefreshLazySourcesAfterWrite(PolicyStore &store, DatabaseInstance &db) {
+	if (store.OnWorkingCopy()) {
+		return;
+	}
 	// the writing node attaches a source it marked lazy on demand at once; the others at their next tick
 	try {
 		RefreshLazySources(db, store.ClusterEffective());
@@ -1082,7 +1094,8 @@ PolicyStore::ClusterAnswer PolicyStore::ClusterExtension(const string &verb, con
 		};
 		RequireScope(read, *catalog, scope);
 		current = CurrentSpec(read, *catalog, scope, "extension", name);
-		if (v == "install" && !current.empty()) {
+		// spec 074: a file states the item every time - on a load's copy an install writes it, there or not
+		if (v == "install" && !current.empty() && !OnWorkingCopy()) {
 			throw BinderException("acl cluster: extension \"%s\" is already in the profile - UPDATE EXTENSION "
 			                      "changes its version",
 			                      name);
@@ -1109,7 +1122,9 @@ PolicyStore::ClusterAnswer PolicyStore::ClusterExtension(const string &verb, con
 			                      "extension comes from a source the platform lists, never a path or URL",
 			                      repo, hugr_node::SourcesText(platform.sources));
 		}
-		if (platform.orchestrator) {
+		if (platform.orchestrator && OnWorkingCopy()) {
+			// spec 074: a plan asks for nothing - what it writes is fetched before the write (PrepareProfile)
+		} else if (platform.orchestrator) {
 			auto ensured = hugr_node::EnsureExtension(platform, {name, repo, ver, v == "update"});
 			if (v == "update" && ensured.next_start) {
 				answer.note = "the orchestrator made a new set for it - each node takes it at its next start, once its "
@@ -1159,11 +1174,13 @@ PolicyStore::ClusterAnswer PolicyStore::ClusterExtension(const string &verb, con
 		    // spec 103: version and source only - DuckDB verifies the platform's signature at every INSTALL and
 		    // LOAD; a hash of the signed file would change with every key rotation
 		    auto spec = JsonObjectOf({{"version", ver}, {"repository", repo}});
+		    if (v == "install" && !now.empty() && now != spec) {
+			    answer.item_class = "restart"; // spec 074: another build of what the nodes have loaded
+		    }
 		    statements.push_back(
 		        UpsertItem(*catalog, scope, "extension", name, spec, answer.item_class, note, !now.empty()));
 	    },
-	    "config_version",
-	    [&](int64_t) {
+	    "config_version", UnlessCopy(*this, [&](int64_t) {
 		    if (NotThisNodesScope(*db, scope, answer, [&](const string &group) {
 			        return GroupHasItem(*catalog, group, "extension", name);
 		        })) {
@@ -1180,8 +1197,31 @@ PolicyStore::ClusterAnswer PolicyStore::ClusterExtension(const string &verb, con
 		    NodeQuery(*db, "LOAD " + Ident(name) + " FROM " + hugr_node::PLATFORM_REPOSITORY);
 		    answer.applied_here = true;
 		    NoteAppliedHere(*db, "extension", name);
-	    });
+	    }));
 	return answer;
+}
+
+//! spec 074: what a load or a sync of the profile needs before it writes: each extension it states anew, or another
+//! build of, fetched into the platform's store - as the statement alone has it. One already fetched is answered at
+//! once, so a sync tried again asks for nothing new; one fetched for a sync that then fails stays in the store, in no
+//! profile
+static void PrepareProfile(PolicyStore &store, const vector<PolicyStore::ClusterItem> &items) {
+	auto db = store.instance.lock();
+	if (!db) {
+		throw BinderException("acl cluster: the instance is gone");
+	}
+	auto platform = hugr_node::GetPlatformExtensions(*db);
+	ReadFn read = [&](const string &sql) {
+		return store.catalog->Query(sql);
+	};
+	for (auto &item : items) {
+		if (item.kind != "extension" || !platform.orchestrator) {
+			continue;
+		}
+		bool stands = !CurrentSpec(read, *store.catalog, item.scope, "extension", item.name).empty();
+		hugr_node::EnsureExtension(
+		    platform, {item.name, JsonField(item.spec, "repository"), JsonField(item.spec, "version"), stands});
+	}
 }
 
 PolicyStore::ClusterAnswer PolicyStore::ClusterAttach(const string &scope, const string &alias, const string &path,
@@ -1357,8 +1397,7 @@ PolicyStore::ClusterAnswer PolicyStore::ClusterAttach(const string &scope, const
 			                         Lit(alias) + ", " + Lit(dep) + ")");
 		    }
 	    },
-	    "config_version",
-	    [&](int64_t) {
+	    "config_version", UnlessCopy(*this, [&](int64_t) {
 		    if (NotThisNodesScope(*db, scope, answer, [&](const string &group) {
 			        return GroupHasItem(*catalog, group, "source", alias);
 		        })) {
@@ -1437,7 +1476,7 @@ PolicyStore::ClusterAnswer PolicyStore::ClusterAttach(const string &scope, const
 		    }
 		    answer.applied_here = true;
 		    NoteAppliedHere(*db, "source", alias);
-	    });
+	    }));
 	RefreshLazySourcesAfterWrite(*this, *db);
 	if (!left_out.empty()) {
 		auto said = "not attached by the nodes of group(s) " + StringUtil::Join(left_out, ", ") +
@@ -1646,8 +1685,7 @@ PolicyStore::ClusterAnswer PolicyStore::ClusterDetach(const string &scope, const
 			                         Lit(r.first) + " AND lower(\"name\") = lower(" + Lit(r.second) + ")");
 		    }
 	    },
-	    "config_version",
-	    [&](int64_t) {
+	    "config_version", UnlessCopy(*this, [&](int64_t) {
 		    // dependents first; only what is in effect on this node, and never a name the cluster's item
 		    // takes back on it (a re-point, the agent's through drain). The source itself may be another
 		    // group's, or a cluster item this node's group overrides, while what depends on it is here.
@@ -1691,7 +1729,7 @@ PolicyStore::ClusterAnswer PolicyStore::ClusterDetach(const string &scope, const
 			                   "in use on this node: " + StringUtil::Join(busy, ", ") +
 			                   " - the node reports it pending for a drain";
 		    }
-	    });
+	    }));
 	RefreshLazySourcesAfterWrite(*this, *db);
 	return answer;
 }
@@ -1876,8 +1914,7 @@ PolicyStore::ClusterAnswer PolicyStore::ClusterSetting(const string &verb, const
 		    statements.push_back(UpsertItem(*catalog, scope, "setting", StringUtil::Lower(name),
 		                                    JsonObjectOf({{"value", value}}), answer.item_class, "", !current.empty()));
 	    },
-	    "config_version",
-	    [&](int64_t) {
+	    "config_version", UnlessCopy(*this, [&](int64_t) {
 		    if (NotThisNodesScope(*db, scope, answer, [&](const string &group) {
 			        return GroupHasItem(*catalog, group, "setting", StringUtil::Lower(name));
 		        })) {
@@ -1885,7 +1922,7 @@ PolicyStore::ClusterAnswer PolicyStore::ClusterSetting(const string &verb, const
 		    }
 		    answer.note = "restart class - the node's configuration is locked after its bootstrap; each node reports "
 		                  "the change pending until it restarts (the orchestrator rolls it)";
-	    });
+	    }));
 	return answer;
 }
 
@@ -1923,7 +1960,7 @@ static PolicyStore::ClusterAnswer ClusterScript(PolicyStore &store, const string
 			    statements.push_back(DeleteItem(catalog, scope, "script", name));
 			    return;
 		    }
-		    if (v == "add" && !current.empty()) {
+		    if (v == "add" && !current.empty() && !store.OnWorkingCopy()) {
 			    throw BinderException("acl cluster: script \"%s\" is in the profile already - CLUSTER ALTER SCRIPT "
 			                          "changes it",
 			                          name);
@@ -1988,11 +2025,10 @@ static PolicyStore::ClusterAnswer ClusterScript(PolicyStore &store, const string
 		    statements.push_back(UpsertItem(catalog, scope, "script", StringUtil::Lower(name), spec, answer.item_class,
 		                                    kept_comment, !current.empty()));
 	    },
-	    "config_version",
-	    [&](int64_t) {
+	    "config_version", UnlessCopy(store, [&](int64_t) {
 		    answer.note = "restart class - a node runs its scripts at its boot; each node reports the change pending "
 		                  "until it restarts (the orchestrator rolls it)";
-	    });
+	    }));
 	RefreshLazySourcesAfterWrite(store, *db);
 	return answer;
 }
@@ -3714,6 +3750,9 @@ void RegisterAclCluster(ExtensionLoader &loader, const shared_ptr<PolicyStore> &
 	};
 	node->node_traits.node_group_known = [node]() {
 		return node->NodeGroupKnown();
+	};
+	node->node_traits.profile_prepare = [node](const vector<PolicyStore::ClusterItem> &items) {
+		PrepareProfile(*node, items);
 	};
 	node->node_traits.config_target = [node]() {
 		return node->ClusterVersion();

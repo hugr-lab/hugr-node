@@ -1,0 +1,172 @@
+# name: test/sql/cluster/cluster_policy_set.test
+# description: spec 074 - the cluster profile in a policy set (`bootstrap`): a plan and a sync attach nothing on the
+#   node, a sync is one version of the profile, an item no file holds is removed unless something reads it, and the
+#   cluster bundle is needed beside the right to the set
+# group: [sql]
+
+require hugr_node
+
+statement ok
+ATTACH ':memory:' AS store;
+
+statement ok
+SELECT acl_use_db('store', 'acl', true);
+
+statement ok
+SET GLOBAL acl_allow_anonymous_admin=true;
+
+statement ok
+ATTACH '{TEST_DIR}/set_archive.duckdb' AS seed;
+
+statement ok
+CREATE OR REPLACE TABLE seed.main.t AS SELECT 1 AS a;
+
+statement ok
+DETACH seed;
+
+statement ok
+ACL ADMIN CREATE RESOURCE GROUP etl;
+
+statement ok
+ACL ADMIN CREATE POLICY SET nodes CONTAINS (bootstrap);
+
+statement ok
+SET VARIABLE version = acl_cluster_version();
+
+statement ok
+SET VARIABLE files = $${"kind": "sql", "file": "nodes.sql", "sql": "CLUSTER ATTACH '{TEST_DIR}/set_archive.duckdb' AS z_archive (TYPE duckdb) COMMENT 'the archive'; CLUSTER ATTACH ':memory:' AS a_overlay DEPENDS ON (z_archive); CLUSTER SET threads = 2 IN GROUP etl; CLUSTER ADD SCRIPT 20_after AFTER SOURCE z_archive AS 'SELECT 1' ON ERROR CONTINUE; CLUSTER SET SOURCES (z_archive) IN GROUP etl"}$$;
+
+# --- a plan: nothing on the node, nothing in the profile
+
+query TTTT
+SELECT action, kind, name, note FROM acl_plan_policy_set(getvariable('files'), '', 'nodes') WHERE action <> 'plan';
+----
+create	source	a_overlay	each node takes it at its next tick
+create	source	z_archive	each node takes it at its next tick
+create	node_setting	threads in group etl	each node takes it at its restart
+create	node_script	20_after	each node takes it at its restart
+create	source_set	sources in group etl	each node takes it at its next tick
+
+query II
+SELECT (SELECT count(*) FROM duckdb_databases() WHERE database_name IN ('z_archive', 'a_overlay')), (SELECT count(*) FROM acl_cluster_items());
+----
+0	0
+
+# --- a sync: one version, and the sources are the tick's to attach on this node too
+
+statement ok
+SELECT * FROM acl_sync_policy_set(getvariable('files'), '', 'nodes');
+
+query II
+SELECT acl_cluster_version() - getvariable('version'), (SELECT count(*) FROM duckdb_databases() WHERE database_name IN ('z_archive', 'a_overlay'));
+----
+1	0
+
+query TTIT
+SELECT kind, name, version - getvariable('version'), depends_on FROM acl_cluster_items() ORDER BY kind, name;
+----
+script	20_after	1	[]
+setting	threads	1	[]
+source	a_overlay	1	[z_archive]
+source	z_archive	1	[]
+sources	sources	1	[]
+
+query T
+SELECT action FROM acl_sync_policy_set(getvariable('files'), '', 'nodes');
+----
+unchanged
+
+query I
+SELECT acl_cluster_version() - getvariable('version');
+----
+1
+
+# --- the statement alone does as before: what stands is refused, a source is attached at once
+
+statement error
+ACL ADMIN CLUSTER ADD SCRIPT 20_after AFTER SOURCE z_archive AS 'SELECT 2';
+----
+is in the profile already
+
+# --- a change by hand is seen, and written over
+
+statement ok
+ACL ADMIN CLUSTER ALTER SCRIPT 20_after AS 'SELECT 3';
+
+query TTT
+SELECT action, name, note FROM acl_plan_policy_set(getvariable('files'), '', 'nodes') WHERE action <> 'plan';
+----
+change	20_after	it was changed by hand since the last sync; each node takes it at its restart
+
+# --- a removal: what reads the source holds it, and all of them go together
+
+statement ok
+SET VARIABLE fewer = $${"kind": "sql", "sql": "CLUSTER ATTACH ':memory:' AS a_overlay; CLUSTER SET threads = 2 IN GROUP etl; CLUSTER ADD SCRIPT 20_after AFTER SOURCE z_archive AS 'SELECT 1' ON ERROR CONTINUE"}$$;
+
+query TT
+SELECT kind, note FROM acl_plan_policy_set(getvariable('fewer'), '', 'nodes') WHERE action = 'refused' AND kind = 'source';
+----
+source	<REGEX>:the files no longer hold it, and it is not removed: .*script "20_after" runs AFTER SOURCE "z_archive".*
+
+statement ok
+SET VARIABLE plan = (SELECT name FROM acl_plan_policy_set('{"kind": "sql", "sql": "CLUSTER SET threads = 2 IN GROUP etl"}', '', 'nodes') WHERE action = 'plan');
+
+query TT
+SELECT action, name FROM acl_sync_policy_set('{"kind": "sql", "sql": "CLUSTER SET threads = 2 IN GROUP etl"}', '', 'nodes', '', getvariable('plan')) WHERE action = 'remove' ORDER BY name;
+----
+remove	20_after
+remove	a_overlay
+remove	sources in group etl
+remove	z_archive
+
+query TT
+SELECT scope, name FROM acl_cluster_items();
+----
+etl	threads
+
+query I
+SELECT count(*) FROM store.acl.cluster_deps;
+----
+0
+
+# --- a file states what there is
+
+query T
+SELECT note FROM acl_plan_policy_set('{"kind": "sql", "sql": "CLUSTER DETACH z_archive"}', '', 'nodes');
+----
+<REGEX>:.*never what goes.*
+
+query T
+SELECT note FROM acl_plan_policy_set('{"kind": "sql", "sql": "CLUSTER RESET threads IN GROUP etl"}', '', 'nodes');
+----
+<REGEX>:.*never what changes or goes.*
+
+# what the statement alone refuses is refused in a file
+query T
+SELECT note FROM acl_plan_policy_set('{"kind": "sql", "sql": "CLUSTER ATTACH ''x'' AS pg (TYPE postgres)"}', '', 'nodes');
+----
+<REGEX>:.*name the secret that holds it.*
+
+# --- the rights: the cluster bundle and the right to the set, and the bundle's own limits
+
+statement ok
+ACL ADMIN CREATE ROLE ci;
+
+statement ok
+ACL ADMIN GRANT SYNC ON POLICY SET nodes TO ROLE ci;
+
+statement error
+ACL ROLE "ci" SYNC POLICY SET nodes '{"kind": "sql", "sql": "CLUSTER SET threads = 3 IN GROUP etl"}';
+----
+requires the cluster bundle
+
+statement ok
+ACL ADMIN GRANT ADMIN CLUSTER TO ROLE ci;
+
+statement ok
+ACL ROLE "ci" SYNC POLICY SET nodes '{"kind": "sql", "sql": "CLUSTER SET threads = 3 IN GROUP etl"}';
+
+statement error
+ACL ROLE "ci" SYNC POLICY SET nodes '{"kind": "sql", "sql": "CLUSTER SET threads = 3 IN GROUP etl; CLUSTER SET acl_audit_dir = ''/x''"}';
+----
+is not among the settings the cluster bundle sets
