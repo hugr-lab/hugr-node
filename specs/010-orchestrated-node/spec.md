@@ -86,7 +86,8 @@ refusal names the variable or the field.
    `SET GLOBAL acl_node_label` from `node_label`.
 6. **The engine, then the profile.**
    - First the defaults:
-     - `memory_limit` at 80% of `HUGR_POD_MEMORY`, DuckDB's own ratio of the machine;
+     - `memory_limit` at 80% of `HUGR_POD_MEMORY`, DuckDB's own ratio of the machine (since spec 075: 90% less 2.5 GiB,
+       between half and 80%);
      - `threads` at `HUGR_POD_CPU`;
      - `max_temp_directory_size` at 90% of `HUGR_TEMP_SIZE`.
    - Then the profile, as in spec 006. An item for one of those three settings is applied cut to its ceiling, and the

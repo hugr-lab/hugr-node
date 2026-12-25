@@ -1,8 +1,8 @@
 // Spec 010: the engine against the pod - every rule of hugr_node_engine.hpp, header-only: the defaults a node sets
-// from its container (memory_limit 80%, threads its CPU, max_temp_directory_size 90% of the spill volume), the
-// ceilings a profile item is cut to (90% of the memory, the CPU, 90% of the volume), and which settings are the
-// engine's. What the bootstrap and the tick do with them is hugr_node_bootstrap.test's and the e2e's.
-// Build + run via `GEN=ninja make test-cpp`.
+// from its container (memory_limit by spec 075's rule, threads its CPU, max_temp_directory_size 90% of the spill
+// volume), the ceilings a profile item is cut to (90% of the memory, the CPU, 90% of the volume), and which settings
+// are the engine's. What the bootstrap and the tick do with them is hugr_node_bootstrap.test's and the e2e's. Build +
+// run via `GEN=ninja make test-cpp`.
 
 #include "acl_test_util.hpp"
 
@@ -42,6 +42,16 @@ int main(int argc, char *argv[]) {
 			PodResources memory_only;
 			memory_only.memory = 8 * GIB;
 			Check(EngineDefaults(memory_only).size() == 1, "...and one that says only its memory sets only that");
+		});
+
+		Scenario("spec 075: the pool leaves room for what it does not count", [&] {
+			auto pool = [](uint64_t gib) {
+				return PoolDefault(gib * GIB) / MEBIBYTE;
+			};
+			Check(pool(8) == 4812 && pool(10) == 6656 && pool(16) == 12185, "90% of the pod less 2.5 GiB");
+			Check(pool(32) == 26214 && pool(64) == 52428, "a large pod: 80%, as DuckDB takes a machine");
+			Check(pool(2) == 1024 && pool(4) == 2048, "a small pod: half of it");
+			Check(PoolDefault(0) == 0, "a pod that says nothing has none");
 		});
 
 		Scenario("a profile item is cut to the pod's ceiling", [&] {
