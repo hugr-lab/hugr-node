@@ -23,6 +23,8 @@ void RegisterAclCluster(ExtensionLoader &loader, const shared_ptr<PolicyStore> &
 //! statements the writing node's hot apply runs (a setting's SET GLOBAL, an extension's INSTALL + LOAD from its
 //! repository, a source's ATTACH)
 vector<string> ClusterItemApplyStatements(const PolicyStore::ClusterItem &item);
+//! spec 074: the CLUSTER statement that states the item as it stands, for an export; '' when none does
+string ClusterItemStatement(const PolicyStore::ClusterItem &item);
 
 //! The extension a source type needs loaded ('' = a core type): postgres -> postgres_scanner, mysql -> mysql_scanner,
 //! a type named like its extension (mssql, ducklake, ...) as itself. spec 010: also the policy catalog's, by its

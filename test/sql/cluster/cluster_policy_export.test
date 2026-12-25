@@ -1,0 +1,96 @@
+# name: test/sql/cluster/cluster_policy_export.test
+# description: spec 074 - the cluster profile in an export: each item as the CLUSTER statement that states it. Synced
+#   into an empty profile it is the same rows, and planned over its own it is no difference
+# group: [sql]
+
+require hugr_node
+
+statement ok
+ATTACH ':memory:' AS one;
+
+statement ok
+ATTACH ':memory:' AS two;
+
+statement ok
+SET GLOBAL acl_allow_anonymous_admin=true;
+
+foreach store two one
+
+statement ok
+SELECT acl_use_db('{store}', 'acl', true);
+
+statement ok
+ACL ADMIN CREATE RESOURCE GROUP etl;
+
+statement ok
+ACL ADMIN CREATE RESOURCE GROUP "night-jobs";
+
+statement ok
+ACL ADMIN CREATE POLICY SET nodes CONTAINS (bootstrap);
+
+endloop
+
+# --- every kind, with every clause; a source set keeps its order
+
+statement ok
+SELECT * FROM acl_sync_policy_set($${"kind": "sql", "sql": "CLUSTER ATTACH 'dir/it''s.duckdb' AS z_archive (TYPE duckdb, READ_ONLY) COMMENT 'the ''old'' archive'; CLUSTER ATTACH 'dir/odd.duckdb' AS \"Odd name\" (READ_ONLY) LAZY IDLE '30 min' LINEAGE 'duckdb://files/odd'; CLUSTER ATTACH '' AS pg (TYPE postgres, SECRET pg_secret, SCHEMA 'public') LAZY IN GROUP etl; CLUSTER ATTACH ':memory:' AS a_overlay LINEAGE 'duckdb://overlay' DEPENDS ON (z_archive); CLUSTER SET threads = 2; CLUSTER SET memory_limit = '4GB' IN GROUP etl; CLUSTER ADD SCRIPT 10_first BEFORE SOURCES AS 'SET GLOBAL threads = 3; SELECT ''it''''s''' COMMENT 'first'; CLUSTER ADD SCRIPT 20_after AFTER SOURCE z_archive AS 'SELECT 1' ON ERROR CONTINUE; CLUSTER ADD SCRIPT 30_last AFTER SOURCES AS 'SELECT 2' ON ERROR RETRY IN GROUP etl; CLUSTER SET SOURCES (z_archive, pg, a_overlay) LAZY IDLE '1 hour' IN GROUP etl; CLUSTER SET SOURCES GRANTED IN GROUP \"night-jobs\""}$$, '', 'nodes');
+
+query TT
+SELECT file, entry FROM acl_export_policy('nodes', '', 'sql') ORDER BY file, kind, name;
+----
+nodes/_cluster.sql	CLUSTER ADD SCRIPT "10_first" BEFORE SOURCES AS 'SET GLOBAL threads = 3; SELECT ''it''''s''' ON ERROR FAIL NODE COMMENT 'first';
+nodes/_cluster.sql	CLUSTER ADD SCRIPT "20_after" AFTER SOURCE "z_archive" AS 'SELECT 1' ON ERROR CONTINUE;
+nodes/_cluster.sql	CLUSTER SET threads = '2';
+nodes/_cluster.sql	CLUSTER ATTACH 'dir/odd.duckdb' AS "Odd name" (READ_ONLY) LAZY IDLE '1800 seconds' LINEAGE 'duckdb://files/odd';
+nodes/_cluster.sql	CLUSTER ATTACH ':memory:' AS "a_overlay" LINEAGE 'duckdb://overlay' DEPENDS ON ("z_archive");
+nodes/_cluster.sql	CLUSTER ATTACH 'dir/it''s.duckdb' AS "z_archive" (TYPE duckdb, READ_ONLY) COMMENT 'the ''old'' archive';
+nodes/etl.sql	CLUSTER ADD SCRIPT "30_last" AFTER SOURCES AS 'SELECT 2' ON ERROR RETRY IN GROUP "etl";
+nodes/etl.sql	CLUSTER SET memory_limit = '4GB' IN GROUP "etl";
+nodes/etl.sql	CLUSTER ATTACH '' AS "pg" (TYPE postgres, SECRET "pg_secret", SCHEMA 'public') LAZY IN GROUP "etl";
+nodes/etl.sql	CLUSTER SET SOURCES ("z_archive", "pg", "a_overlay") LAZY IDLE '3600 seconds' IN GROUP "etl";
+nodes/night-jobs.sql	CLUSTER SET SOURCES GRANTED IN GROUP "night-jobs";
+
+query I
+SELECT count(*) FROM acl_export_policy('nodes') WHERE entry IS NULL OR note IS NOT NULL;
+----
+0
+
+# the lines of the files, run together (this binary has no json extension: the document is written by hand)
+
+statement ok
+SET VARIABLE lines = (SELECT '{"kind": "sql", "sql": "' || replace(string_agg(entry, ' '), '"', '\"') || '"}' FROM acl_export_policy('nodes', '', 'sql'));
+
+query T
+SELECT DISTINCT action FROM acl_plan_policy_set(getvariable('lines'), '', 'nodes');
+----
+unchanged
+
+statement ok
+CREATE TABLE memory.main.exported AS SELECT entry FROM acl_export_policy('nodes');
+
+query T
+SELECT DISTINCT action FROM acl_plan_policy_set('', 'SELECT entry FROM memory.main.exported', 'nodes');
+----
+unchanged
+
+# --- into an empty profile
+
+statement ok
+SELECT acl_use_db('two', 'acl', true);
+
+statement ok
+SELECT * FROM acl_sync_policy_set('', 'SELECT entry FROM memory.main.exported', 'nodes');
+
+foreach table cluster_items cluster_deps
+
+query I
+SELECT count(*) > 0 FROM two.acl.{table};
+----
+true
+
+query I
+SELECT count(*) FROM ((SELECT COLUMNS(lambda c: c NOT IN ('version', 'pos')) FROM one.acl.{table} EXCEPT SELECT COLUMNS(lambda c: c NOT IN ('version', 'pos')) FROM two.acl.{table}) UNION ALL (SELECT COLUMNS(lambda c: c NOT IN ('version', 'pos')) FROM two.acl.{table} EXCEPT SELECT COLUMNS(lambda c: c NOT IN ('version', 'pos')) FROM one.acl.{table}));
+----
+0
+
+endloop
