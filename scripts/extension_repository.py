@@ -16,6 +16,12 @@
         repository/<name>/<tag>/<duckdb>/<platform>/<name>.duckdb_extension.gz    every release
       (duckdb's unversioned and versioned templates, which the platform's orchestrator fetches by).
 
+  scripts/extension_repository.py kept --charts <owner/repository> [--newest 4] [--most 9]
+      Which releases stay on the site beside the one being published: the repository's releases on stdin, newest first,
+      one a line; out, in the same order, the newest and every one a released chart of <owner/repository> pins (its
+      charts/hugr/values.yaml at each tag v*): a chart that was released must go on installing. At most --most of them,
+      for the site's size: past it the oldest pins go, with a warning.
+
   scripts/extension_repository.py verify <dir>
       Every file under <dir>/repository is the discovery document or under one of the two templates, carries the
       footer its path names, and verifies against a key the document lists. Exits 1 with the reasons otherwise.
@@ -34,6 +40,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ext_footer import parse_footer  # noqa: E402
@@ -179,6 +187,61 @@ def cmd_site(args):
     print(f"site {args.out}: {len(releases)} release(s), {len(keys)} key(s)")
 
 
+def pinned_version(values):
+    """The release of hugr_node an umbrella chart's values.yaml pins, or None (a chart from before spec 058)."""
+    pins = set(re.findall(r"^\s*extension:\s*\{source:\s*hugr,\s*version:\s*\"?(v[0-9A-Za-z.+-]+)\"?\s*\}", values, re.M))
+    if len(pins) > 1:
+        fail(f"the chart pins several hugr_node versions: {sorted(pins)}")
+    return pins.pop() if pins else None
+
+
+def chart_pins(repository):
+    """{chart tag: the hugr_node release it pins}; a passing error fails, never an empty answer."""
+    listed = subprocess.run(["git", "ls-remote", "--tags", "--refs", f"https://github.com/{repository}", "refs/tags/v*"],
+                            check=True, capture_output=True, text=True).stdout
+    tags = [line.rsplit("/", 1)[1] for line in listed.splitlines()]
+    if not tags:
+        fail(f"{repository} answers no release tag")
+    pins = {}
+    for tag in tags:
+        url = f"https://raw.githubusercontent.com/{repository}/{tag}/charts/hugr/values.yaml"
+        try:
+            with urllib.request.urlopen(url, timeout=60) as answer:
+                version = pinned_version(answer.read().decode())
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+            continue  # a tag from before the umbrella chart
+        if version:
+            pins[tag] = version
+        else:
+            print(f"::warning::{repository} {tag} pins no hugr_node of the source hugr", file=sys.stderr)
+    return pins
+
+
+def kept_releases(releases, pinned, newest, most):
+    """(the releases that stay, the pinned ones there is no room for), both newest first."""
+    keep, dropped = set(releases[:newest]), []
+    for tag in releases[newest:]:
+        if tag in pinned:
+            if len(keep) < most:
+                keep.add(tag)
+            else:
+                dropped.append(tag)
+    return [t for t in releases if t in keep], dropped
+
+
+def cmd_kept(args):
+    releases = [line.strip() for line in sys.stdin if line.strip()]
+    pins = chart_pins(args.charts)
+    keep, dropped = kept_releases(releases, set(pins.values()), args.newest, args.most)
+    for tag in dropped:
+        charts = ", ".join(c for c, v in pins.items() if v == tag)
+        print(f"::warning::no room on the site for hugr_node {tag}: the chart {charts} no longer installs from it",
+              file=sys.stderr)
+    print("\n".join(keep))
+
+
 def cmd_verify(args):
     repository = os.path.join(args.dir, "repository")
     document = os.path.join(repository, DOCUMENT)
@@ -258,12 +321,16 @@ def main():
     p = sub.add_parser("site", help="the repository's site from releases' signed files, newest first")
     p.add_argument("--out", required=True)
     p.add_argument("--release", action="append", required=True, metavar="TAG=DIR")
+    p = sub.add_parser("kept", help="which releases stay on the site: the newest, and those released charts pin")
+    p.add_argument("--charts", required=True, metavar="OWNER/REPOSITORY")
+    p.add_argument("--newest", type=int, default=4)
+    p.add_argument("--most", type=int, default=9)
     p = sub.add_parser("verify", help="check a site: its layout, footers and signatures")
     p.add_argument("dir")
     args = parser.parse_args()
     if not shutil.which("openssl"):
         fail("openssl is not on PATH")
-    {"sign": cmd_sign, "site": cmd_site, "verify": cmd_verify}[args.command](args)
+    {"sign": cmd_sign, "site": cmd_site, "kept": cmd_kept, "verify": cmd_verify}[args.command](args)
 
 
 if __name__ == "__main__":
