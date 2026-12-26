@@ -1185,11 +1185,11 @@ vector<PlanStep> EngineSteps(const AgentEnvironment &env) {
 }
 
 //! spec 061: what the lock leaves to SQL that runs as the node and to nobody else - a session script's per-session
-//! memory cap, and how the session's reads share the pool (spec 076). acl refuses a principal's SET of them (they are
-//! not on PORTABLE_SETTINGS), so only a boot or session script, or ACL NATIVE, sets them; a moved session does not
+//! memory cap, and how the session's reads share the pool (specs 076, 077). acl refuses a principal's SET of them (they
+//! are not on PORTABLE_SETTINGS), so only a boot or session script, or ACL NATIVE, sets them; a moved session does not
 //! carry them, its script runs again where it lands
 constexpr const char *NODE_SESSION_SETTINGS[] = {"operator_memory_limit", "acl_read_buffers_per_thread",
-                                                 "acl_read_free_percent", "acl_read_max_percent"};
+                                                 "acl_read_free_percent", "acl_read_max_percent", "acl_read_warmup"};
 
 //! spec 048: the lock leaves a client what spec 068 lets it SET on its own session - acl's one list (the session
 //! state's PORTABLE_SETTINGS, what a moved session carries) - and the node's own scripts spec 061's settings, nothing

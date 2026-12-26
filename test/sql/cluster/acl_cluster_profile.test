@@ -434,6 +434,17 @@ ACL ROLE "ops_cluster" CLUSTER SET acl_node_memory_reserve = 0.1;
 statement ok
 ACL ROLE "ops_cluster" CLUSTER SET acl_flight_prepared_lifetime = 3600;
 
+# spec 077: ... and how reads share the pool (duckdb-acl 247, 248)
+statement ok
+ACL ROLE "ops_cluster" CLUSTER SET acl_read_buffers_per_thread = '50MB' IN GROUP analytics;
+
+foreach setting acl_read_free_percent acl_read_max_percent acl_read_warmup
+
+statement ok
+ACL ROLE "ops_cluster" CLUSTER SET {setting} = 30 IN GROUP analytics;
+
+endloop
+
 # spec 052: duckdb-acl 188's Flight message bound and 190's lineage ring are tuning; 190's audit queue and ring are
 # the audit's - a cluster admin who shrinks them drops events - so passthrough's, as acl_audit_level is
 statement ok

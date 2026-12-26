@@ -1149,7 +1149,7 @@ fi
 # refused SET or another value fails the script, and FAIL SESSION refuses the client's session
 if [ -n "$LAZY_ADBC" ]; then
 	script="SET operator_memory_limit = ''256MiB''; SELECT CASE WHEN current_setting(''operator_memory_limit'') = ''256.0 MiB'' THEN 1 ELSE error(''the cap is not set'') END"
-	for setting in acl_read_buffers_per_thread:50MB acl_read_free_percent:40 acl_read_max_percent:60; do
+	for setting in acl_read_buffers_per_thread:50MB acl_read_free_percent:40 acl_read_max_percent:60 acl_read_warmup:7; do
 		name="${setting%%:*}" value="${setting##*:}"
 		script="$script; SET $name = ''$value''; SELECT CASE WHEN current_setting(''$name'')::VARCHAR = ''$value'' THEN 1 ELSE error(''$name is not set'') END"
 	done
