@@ -190,8 +190,9 @@ tresor whose SCOPE is the control plane's URL. The control plane answers with po
 6. **The cluster profile**: settings, extensions (each ensured first with an orchestrator, then `FROM platform`),
    sources, in the profile's order.
 7. **Lock.** No SET, RESET or new repository from here on: the set and the repository stay what step 1 made them.
-   The lock leaves only a client's own session settings (spec 048) and a session's `operator_memory_limit`, which a
-   session script sets and a client cannot (spec 061).
+   The lock leaves only a client's own session settings (spec 048), and what a session script sets and a client cannot:
+   a session's `operator_memory_limit` (spec 061) and how its reads share the pool, `acl_read_buffers_per_thread`,
+   `acl_read_free_percent` and `acl_read_max_percent` (spec 076).
 8. **Serve.** The doors open last, so a TCP probe on the Flight port is the readiness probe.
 
 The first failing step stops the bootstrap. The error names the step, no port opens, and the process exits non-zero.

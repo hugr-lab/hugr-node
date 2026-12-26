@@ -348,8 +348,10 @@ The class says how each kind of change reaches a running node:
 
 duckdb cannot unload an extension from a running process. A node's configuration is locked after its
 bootstrap, but for what a client may SET on its own session (duckdb-acl spec 068: `TimeZone`, `Calendar`, the trace
-and lineage context, a lower `acl_metadata_max_rows`), which the lock leaves open (spec 048), and a session's
-`operator_memory_limit`, which only SQL running as the node sets - a session script, never the client (spec 061). Each node applies hot changes on its own tick and reports drain and restart changes pending
+and lineage context, a lower `acl_metadata_max_rows`), which the lock leaves open (spec 048), and what only SQL
+running as the node sets - a session script, never the client: a session's `operator_memory_limit` (spec 061) and how its
+reads share the pool, `acl_read_buffers_per_thread`, `acl_read_free_percent` and `acl_read_max_percent` (spec 076). Each
+node applies hot changes on its own tick and reports drain and restart changes pending
 in its heartbeat; the orchestrator rolls the nodes (hugr-node spec 010, hugr-platform spec 001).
 
 - **No credentials, anywhere.** A path with a credential key is refused. That covers a conninfo
