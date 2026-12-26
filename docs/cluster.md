@@ -407,7 +407,8 @@ in its heartbeat; the orchestrator rolls the nodes (hugr-node spec 010, hugr-pla
   `acl_flight_prepared_lifetime` (duckdb-acl spec 238), the load report's critical level `acl_node_admit_memory`,
   the share of the container's memory kept free `acl_node_memory_reserve` (duckdb-acl spec 236),
   how reads share the pool `acl_read_buffers_per_thread` / `acl_read_free_percent` / `acl_read_max_percent` /
-  `acl_read_warmup` (duckdb-acl specs 247, 248),
+  `acl_read_warmup` (duckdb-acl specs 247, 248), the policy cache `acl_policy_cache_limit`, `acl_policy_settle`,
+  `acl_policy_memory_wait` and `acl_listing_connections` (duckdb-acl spec 249),
   `acl_alias_types` / `acl_enum_types`, `acl_lineage_namespace` / `_level`, `acl_profile_level`, the trace
   registry's limits `acl_trace_max_minutes` / `_keep_minutes` / `_max_records` / `_max_bytes`, `acl_max_acting_records` -
   how many users one pool session acts for at once, duckdb-acl spec 223, `acl_quack_running_silence_max` /
