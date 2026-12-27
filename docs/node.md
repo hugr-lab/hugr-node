@@ -75,6 +75,7 @@ A release (a tag `v*`, spec 008) publishes `ghcr.io/hugr-lab/hugr-node:<tag>` fo
 | `HUGR_CA_FILE` | optional: a CA bundle for certificates no public root signs. It replaces the system roots, so include them too when the node reaches public services |
 | `HUGR_FLIGHT`, `HUGR_FLIGHT_CERT`, `HUGR_FLIGHT_KEY` | the Flight door's address and TLS files (cleartext only on localhost) |
 | `HUGR_QUACK`, `HUGR_QUACK_CERT`, `HUGR_QUACK_KEY` | optional: the quack door |
+| `HUGR_TDS`, `HUGR_TDS_CERT`, `HUGR_TDS_KEY` | optional, all three or none: the TDS door for SQL Server's clients, `tds://0.0.0.0:1433`. A role uses it only when the policy says so: `ALTER ROLE … SET DOORS (flight, quack, tds)` |
 | `HUGR_DRAIN_DEADLINE` | seconds to wait for sessions on SIGTERM (default 25) |
 
 The extension store's (spec 056; the start script and the node read both):

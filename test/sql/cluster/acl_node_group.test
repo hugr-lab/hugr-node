@@ -386,6 +386,9 @@ interactive:src1	0
 
 # --- the quack door: the same placement, refused with the sentence ------------------------------------
 
+statement ok
+SET GLOBAL acl_default_doors = 'flight,quack';
+
 statement error
 SELECT acl_quack_authenticate('conn-loader', 'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InRlc3Qta2V5In0.eyJpc3MiOiJ0ZXN0L2lkcC9zIiwiYXVkIjoiYXBpOi8vYWNsLXRlc3QiLCJleHAiOjQxMDI0NDQ4MDAsInN1YiI6ImEiLCJyb2xlcyI6WyJsb2FkZXIiXX0.KBUJ0x6sTWEBPnV9XTyWa9QZfdpTOeW98-qnon42Mpov52h-0v5-Wf--4XhCZVme-y18Ypzkw4b2JKboR51ecQkIeJNRHjt7xI5CQ9a8CZ6zBNfLQZ-LbSr1v7v2g_t6u78loyJHm-5jYwo_ZWwZh-_1mwC8PpPD7Yi9pAkA0EfiG7QY_qr5Nu1mwFVW2FpAk0x4ZaKQvKiO9JvjaapvAeqPqGKNHWzp6LNKBh9mTEB6HV6FZTAaj9iTN0j2_A_JU-zynqs0g8j0jP41A0ZM13VFF_htNbr3q394J6Do2PKuYexmWA1Ds1juzbg5za4WLjKZW8WJmXfGzdgfoRfRyQ', 'ignored');
 ----

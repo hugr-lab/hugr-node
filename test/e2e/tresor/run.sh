@@ -138,6 +138,7 @@ ATTACH 'tresor:$HOST' AS node (INSECURE_HTTP true, SECRET node_login);
 ATTACH ':memory:' AS store;
 SELECT acl_use_db('store', 'acl', true);
 SET GLOBAL acl_allow_anonymous_admin = true;
+SET GLOBAL acl_default_doors = 'flight,quack';
 ACL ADMIN CREATE ISSUER kc FROM SECRET kc_conn IN node AUDIENCES ('acl-node') ROLE CLAIM 'realm_access.roles';
 SELECT changed FROM node.act_for_sessions($1);
 ACL ADMIN CREATE VIRTUAL CATALOG c;

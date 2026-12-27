@@ -2,6 +2,10 @@
     "dependencies": [
         "openssl",
         {
+            "name": "simdutf",
+            "platform": "!wasm32"
+        },
+        {
             "name": "opentelemetry-cpp",
             "default-features": false,
             "features": [

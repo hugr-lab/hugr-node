@@ -37,6 +37,8 @@ struct AgentEnvironment {
 	string ca_file;          // HUGR_CA_FILE (optional): ca_cert_file
 	string flight, flight_cert, flight_key;
 	string quack, quack_cert, quack_key;
+	//! spec 078: the door for SQL Server's clients - only with a certificate
+	string tds, tds_cert, tds_key;
 	int64_t drain_deadline = 25; // HUGR_DRAIN_DEADLINE, seconds
 	//! HUGR_TRESOR_INSECURE_HTTP=1: development only, a tresor-server (and its IdP) over plain http on loopback - for a
 	//! test environment that cannot give the service and the IdP a trusted certificate (a Go service on macOS ignores

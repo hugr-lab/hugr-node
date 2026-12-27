@@ -534,6 +534,9 @@ AgentEnvironment AgentEnvironment::FromProcess() {
 	env.quack = EnvOr("HUGR_QUACK");
 	env.quack_cert = EnvOr("HUGR_QUACK_CERT");
 	env.quack_key = EnvOr("HUGR_QUACK_KEY");
+	env.tds = EnvOr("HUGR_TDS");
+	env.tds_cert = EnvOr("HUGR_TDS_CERT");
+	env.tds_key = EnvOr("HUGR_TDS_KEY");
 	env.drain_deadline = ParseSeconds(EnvOr("HUGR_DRAIN_DEADLINE"), "HUGR_DRAIN_DEADLINE");
 	env.tresor_insecure_http = EnvOr("HUGR_TRESOR_INSECURE_HTTP") == "1";
 	env.orchestrator = TrimSlash(EnvOr("HUGR_ORCHESTRATOR"));
@@ -574,6 +577,9 @@ AgentEnvironment AgentEnvironment::FromJson(const string &json) {
 	env.quack = StrField(root, "HUGR_QUACK");
 	env.quack_cert = StrField(root, "HUGR_QUACK_CERT");
 	env.quack_key = StrField(root, "HUGR_QUACK_KEY");
+	env.tds = StrField(root, "HUGR_TDS");
+	env.tds_cert = StrField(root, "HUGR_TDS_CERT");
+	env.tds_key = StrField(root, "HUGR_TDS_KEY");
 	env.drain_deadline = ParseSeconds(StrField(root, "HUGR_DRAIN_DEADLINE"), "HUGR_DRAIN_DEADLINE");
 	env.tresor_insecure_http = StrField(root, "HUGR_TRESOR_INSECURE_HTTP") == "1";
 	env.orchestrator = TrimSlash(StrField(root, "HUGR_ORCHESTRATOR"));
@@ -598,6 +604,15 @@ AgentEnvironment AgentEnvironment::FromJson(const string &json) {
 		}
 	}
 	return env;
+}
+
+//! spec 078: the TDS door always encrypts, on localhost too
+static void RequireTdsWhole(const AgentEnvironment &env) {
+	auto certified = !env.tds_cert.empty() && !env.tds_key.empty();
+	if (env.tds.empty() ? !env.tds_cert.empty() || !env.tds_key.empty() : !certified) {
+		throw InvalidInputException("hugr_node: HUGR_TDS, HUGR_TDS_CERT and HUGR_TDS_KEY go together - the TDS door "
+		                            "has no cleartext form");
+	}
 }
 
 void AgentEnvironment::Validate() const {
@@ -660,6 +675,7 @@ void AgentEnvironment::Validate() const {
 		if (quack_cert.empty() != quack_key.empty()) {
 			throw InvalidInputException("hugr_node: HUGR_QUACK_CERT and HUGR_QUACK_KEY go together");
 		}
+		RequireTdsWhole(*this);
 		return;
 	}
 	require(tresor, "HUGR_TRESOR");
@@ -684,6 +700,7 @@ void AgentEnvironment::Validate() const {
 	if (quack_cert.empty() != quack_key.empty()) {
 		throw InvalidInputException("hugr_node: HUGR_QUACK_CERT and HUGR_QUACK_KEY go together");
 	}
+	RequireTdsWhole(*this);
 }
 
 //===--------------------------------------------------------------------===//
@@ -1181,6 +1198,9 @@ vector<PlanStep> EngineSteps(const AgentEnvironment &env) {
 	for (auto &setting : EngineDefaults(env.pod)) {
 		steps.push_back({"6 engine", "SET GLOBAL " + setting.name + " = " + Quoted(setting.value)});
 	}
+	// spec 078: a role that states no doors has the platform's two (acl's own default is Flight alone). The TDS door is
+	// a role's by name: ALTER ROLE ... SET DOORS
+	steps.push_back({"6 engine", "SET GLOBAL acl_default_doors = 'flight,quack'"});
 	return steps;
 }
 
@@ -1219,6 +1239,10 @@ vector<PlanStep> ServeSteps(const AgentEnvironment &env, const string &quack_tok
 		                 : "SELECT acl_quack_serve(" + Quoted(env.quack) + ", " + Quoted(quack_token) + ", " +
 		                       Quoted(env.quack_cert) + ", " + Quoted(env.quack_key) + ")";
 		steps.push_back({"8 serve", quack});
+	}
+	if (!env.tds.empty()) {
+		steps.push_back({"8 serve", "SELECT acl_tds_serve(" + Quoted(env.tds) + ", " + Quoted(env.tds_cert) + ", " +
+		                                Quoted(env.tds_key) + ")"});
 	}
 	return steps;
 }
@@ -1680,6 +1704,9 @@ int64_t Stop(DatabaseInstance &db, const AgentEnvironment &env) {
 	RunStep(db, "stop", "SELECT acl_flight_stop(" + Quoted(env.flight) + ")");
 	if (!env.quack.empty()) {
 		RunStep(db, "stop", "SELECT acl_quack_stop(" + Quoted(env.quack) + ")");
+	}
+	if (!env.tds.empty()) {
+		RunStep(db, "stop", "SELECT acl_tds_stop(" + Quoted(env.tds) + ")");
 	}
 	Log("stopped");
 	return live;

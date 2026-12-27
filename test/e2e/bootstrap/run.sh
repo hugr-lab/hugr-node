@@ -43,6 +43,8 @@
 #      detaches it after its idle minute, and a read attaches it again (needs python's adbc_driver_flightsql);
 #  17d. a granted source set (spec 071): both nodes let go a source no role is granted, read a new grant's at once,
 #      keep it, and let it go after the revoke (needs python's adbc_driver_flightsql);
+#  17e. SQL Server's clients (spec 078): a driver without a token is told where to get one, and signs in with it once its
+#      role has the TDS door - not before (needs python's adbc_driver_flightsql);
 #  17c. spec 056's cluster rules over Flight: an install names its source, one of the platform's; the orchestrator's
 #      refusal comes back in its words; an install it ensures is written and loaded FROM platform; the store's views
 #      read the orchestrator (needs python's adbc_driver_flightsql).
@@ -85,6 +87,8 @@ ORCH_PORT="${ORCHESTRATOR_PORT:-18746}"
 IDP_PORT="${IDP_PORT:-18747}"
 FLIGHT_A_PORT="${FLIGHT_A_PORT:-18311}"
 FLIGHT_B_PORT="${FLIGHT_B_PORT:-18312}"
+TDS_A_PORT="${TDS_A_PORT:-18313}"
+TDS_B_PORT="${TDS_B_PORT:-18314}"
 PG_PORT="${POSTGRES_PORT:-18546}"
 FLIGHT_PORT="${FLIGHT_PORT:-18310}"
 ISSUER="http://127.0.0.1:$KC_PORT/realms/tresor"
@@ -111,7 +115,7 @@ if [ -n "$NODE_CLI" ]; then
 fi
 [ -f "$ROOT/tresor/server/docker-compose.yml" ] || skip "no tresor submodule (git submodule update --init tresor)"
 for port in "$TS_PORT" "$CP_PORT" "$PG_PORT" "$FLIGHT_PORT" "$ORCH_PORT" "$IDP_PORT" "$FLIGHT_A_PORT" \
-	"$FLIGHT_B_PORT"; do
+	"$FLIGHT_B_PORT" "$TDS_A_PORT" "$TDS_B_PORT"; do
 	if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then fail "127.0.0.1:$port is taken"; fi
 done
 
@@ -692,9 +696,12 @@ start_orchestrated_node() { # <a|b> <flight port> <log>
 	# spec 060: node b's size gives it four threads on one core - a's runs its two cores' threads
 	local pod=(HUGR_POD_CPU=2)
 	[ "$1" != b ] || pod=(HUGR_POD_CPU=1 HUGR_POD_THREADS=4)
+	local tds="$TDS_A_PORT"
+	[ "$1" != b ] || tds="$TDS_B_PORT"
 	local env_vars=(HUGR_ORCHESTRATOR="https://127.0.0.1:$ORCH_PORT" HUGR_ORCHESTRATOR_TOKEN_FILE="$TMP/orch-token-$1"
 		HUGR_TRESOR_INSECURE_HTTP=1 HUGR_IDENTITY_PRIVATE_KEY_FILE="$TMP/node-key.pem" HUGR_CA_FILE="$TMP/ca-bundle.pem"
 		HUGR_FLIGHT="grpc://localhost:$2" HUGR_DRAIN_DEADLINE=5 HUGR_POD_MEMORY=4294967296 "${pod[@]}"
+		HUGR_TDS="tds://127.0.0.1:$tds" HUGR_TDS_CERT="$TMP/tls.crt" HUGR_TDS_KEY="$TMP/tls.key"
 		HUGR_TEMP_DIRECTORY="$TMP/spill-$1" HUGR_TEMP_SIZE=1GiB HUGR_EXTENSIONS_DIR="$STORE/extensions"
 		HUGR_REPOSITORY_DIR="$STORE/repository")
 	if [ -z "$NODE_IMAGE" ]; then
@@ -704,7 +711,7 @@ start_orchestrated_node() { # <a|b> <flight port> <log>
 	fi
 	local docker_env=() kv
 	for kv in "${env_vars[@]}"; do docker_env+=(-e "$kv"); done
-	chmod 640 "$TMP/orch-token-$1" && chmod 770 "$TMP/spill-$1"
+	chmod 640 "$TMP/orch-token-$1" "$TMP/tls.key" && chmod 770 "$TMP/spill-$1"
 	local name="hugr-node-e2e-$1-$$-$RANDOM"
 	eval "NODE_$(echo "$1" | tr a-z A-Z)_CONTAINER=$name"
 	docker run --rm --name "$name" --network host --group-add "$(id -g)" -v "$TMP:$TMP" "${docker_env[@]}" \
@@ -753,7 +760,7 @@ for node in a b; do
 		cat "$TMP/ensures.jsonl" >&2 || true
 		fail "node $node did not ask the orchestrator to ensure the catalog's scanner from core"
 	}
-	[ "$(grep -c 'step 6 engine: ok' "$TMP/node-$node.log")" = 3 ] || fail "node $node did not size its engine from the pod"
+	[ "$(grep -c 'step 6 engine: ok' "$TMP/node-$node.log")" = 4 ] || fail "node $node did not size its engine from the pod"
 	grep -q "step 6 profile: memory_limit cut to the pod's ceiling" "$TMP/node-$node.log" ||
 		fail "node $node did not cut the profile's memory_limit to the pod"
 	# the profile's threads (3): above a's two cores, cut; under b's size's four threads, kept on its one core
@@ -765,7 +772,7 @@ for node in a b; do
 	fi
 done
 echo "ok: both nodes entered through the orchestrator, took tresor's identity and the catalog's type from it, had the orchestrator ensure its scanner from core, and serve"
-echo "ok: the engine follows the pod - three defaults set, a memory_limit above the pod cut; the profile's threads cut to a's CPU, kept under b's size's thread count (spec 060)"
+echo "ok: the engine follows the pod - three defaults and the doors set, a memory_limit above the pod cut; the profile's threads cut to a's CPU, kept under b's size's thread count (spec 060)"
 
 has_beat() { [ -n "$(beat "$1" 'b["config"]["applied"]')" ]; }
 for label in hugr-node-e2e-a hugr-node-e2e-b; do
@@ -1166,6 +1173,21 @@ if [ -n "$LAZY_ADBC" ]; then
 	got="$(admin_sql "$FLIGHT_A_PORT" "ALTER ROLE platform_admin DROP SESSION SCRIPT")"
 	[[ "$got" != *ERROR* ]] || fail "the session script was not dropped: $got"
 	echo "ok: on a locked node a session script sets operator_memory_limit and the reads' share, and the client cannot"
+fi
+# spec 078: SQL Server's clients at the third door, the way of a driver that signs in through the IdP
+if [ -n "$LAZY_ADBC" ]; then
+	python3 "$TMP/mint.py" "$TMP/idp-key.pem" "$IDP" api://hugr hugr-sql '["hugr-admins"]' >"$TMP/tds-token"
+	tds_client() { python3 "$ROOT/duckdb-acl/test/e2e/tds/token_source.py" "$TDS_A_PORT" "$TMP/tds-token" 2>&1 | redact | tr '\n' ' '; }
+	got="$(admin_sql "$FLIGHT_A_PORT" "CREATE CLIENT sql ISSUER platform_idp AUDIENCES ('api://hugr') AZP ('hugr-sql') ROLES FROM ('roles') CLIENT ID 'hugr-sql' FLOWS (tds)" \
+		"MAP CLAIM 'hugr-admins' FROM CLIENT sql TO ROLE platform_admin")"
+	[[ "$got" != *ERROR* ]] || fail "the policy's client for SQL Server's drivers was not written: $got"
+	got="$(tds_client)"
+	[[ "$got" == "$IDP "*"api://hugr"*" refused: 18456/1 "* ]] || fail "a role that names no door came in by TDS, or was not told of the IdP: $got"
+	got="$(admin_sql "$FLIGHT_A_PORT" "ALTER ROLE platform_admin SET DOORS (flight, quack, tds)")"
+	[[ "$got" != *ERROR* ]] || fail "the role was not given the TDS door: $got"
+	got="$(tds_client)"
+	[[ "$got" == "$IDP "*"api://hugr"*" who="* ]] || fail "a role with the TDS door did not come in: $got"
+	echo "ok: SQL Server's clients: a driver is told where to get a token, and comes in once its role has the door"
 fi
 # spec 072: two sources of the profile that are away while node b starts (their folder is moved): it serves without them
 if [ -n "$LAZY_ADBC" ]; then
