@@ -1111,7 +1111,12 @@ bool ClusterBundleMaySet(const string &name) {
 	    // spec 064: duckdb-acl 223 - how many users one pool session may act for at once
 	    "acl_max_acting_records",
 	    // spec 069: duckdb-acl 217 and 230 - how long a silent quack client keeps its statement, and its unread result
-	    "acl_quack_running_silence_max", "acl_quack_unread_silence_max"};
+	    "acl_quack_running_silence_max", "acl_quack_unread_silence_max",
+	    // spec 077: duckdb-acl 247 and 248 - how the reads share the pool
+	    "acl_read_buffers_per_thread", "acl_read_free_percent", "acl_read_max_percent", "acl_read_warmup",
+	    // spec 077: duckdb-acl 249 - the policy cache's size, the wait for a series of policy writes to end, a policy
+	    // read's wait for memory, the prepared listings kept
+	    "acl_policy_cache_limit", "acl_policy_settle", "acl_policy_memory_wait", "acl_listing_connections"};
 	return TUNING_SETTINGS.count(name) > 0;
 }
 
