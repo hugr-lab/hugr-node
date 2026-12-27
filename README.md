@@ -45,7 +45,8 @@ where a change to the node documents itself (hugr-platform spec 029).
 
 ```sh
 git submodule update --init
-git -C duckdb-acl submodule update --init third_party/quack duckdb-ext-common
+git -C duckdb-acl submodule update --init third_party/quack duckdb-ext-common third_party/tsql
+git -C duckdb-acl/third_party/tsql submodule update --init third_party/mssql-extension
 git -C tresor submodule update --init duckdb-ext-common
 git -C acl-otel submodule update --init duckdb-ext-common
 make vcpkg-setup                    # once (or VCPKG_TOOLCHAIN_PATH=<an existing vcpkg>/scripts/buildsystems/vcpkg.cmake)
