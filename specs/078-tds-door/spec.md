@@ -1,6 +1,6 @@
 # Spec 078: the TDS door on a node
 
-- **Status**: draft
+- **Status**: implemented (accepted by the owner 2026-12-27)
 - **Date**: 2026-12-27
 - **Author**: the owner's request, the agent
 - **Follows**: duckdb-acl specs 250 (the TDS door) and 251 (the doors of a role); hugr-platform spec 037 (the front)
