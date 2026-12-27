@@ -711,7 +711,7 @@ start_orchestrated_node() { # <a|b> <flight port> <log>
 	fi
 	local docker_env=() kv
 	for kv in "${env_vars[@]}"; do docker_env+=(-e "$kv"); done
-	chmod 640 "$TMP/orch-token-$1" && chmod 770 "$TMP/spill-$1"
+	chmod 640 "$TMP/orch-token-$1" "$TMP/tls.key" && chmod 770 "$TMP/spill-$1"
 	local name="hugr-node-e2e-$1-$$-$RANDOM"
 	eval "NODE_$(echo "$1" | tr a-z A-Z)_CONTAINER=$name"
 	docker run --rm --name "$name" --network host --group-add "$(id -g)" -v "$TMP:$TMP" "${docker_env[@]}" \
