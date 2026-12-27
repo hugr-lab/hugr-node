@@ -30,6 +30,10 @@ CREATE TABLE phys.main.big AS SELECT i AS id FROM range(300000) t(i);
 statement ok
 SELECT acl_use_db('store', 'acl', true);
 
+# a role that names no door has this one too, as on every node of a platform (spec 078)
+statement ok
+SET GLOBAL acl_default_doors = 'flight,quack';
+
 statement ok
 SET GLOBAL acl_allow_anonymous_admin=true;
 

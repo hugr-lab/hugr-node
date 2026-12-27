@@ -154,6 +154,7 @@ run B "SET GLOBAL acl_jwks_locations = 'http://127.0.0.1:$KC_PORT/';" \
 	"INSERT INTO phys.main.orders VALUES (1, 'acme', 's1'), (2, 'globex', 's2');" \
 	"SELECT acl_use_db('store', 'acl', true);" \
 	"SET GLOBAL acl_allow_anonymous_admin = true;" \
+	"SET GLOBAL acl_default_doors = 'flight,quack';" \
 	"ACL ADMIN CREATE ISSUER '$ISSUER' AUDIENCES ('echo-api') ROLE CLAIM 'realm_access.roles';" \
 	"ACL ADMIN CREATE VIRTUAL CATALOG c;" \
 	"ACL ADMIN CREATE VIRTUAL TABLE c.orders AS phys.main.orders COLUMNS (id, tenant);" \

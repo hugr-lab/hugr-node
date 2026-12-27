@@ -35,6 +35,7 @@ SELECT step, sql FROM hugr_node_bootstrap_plan('{"version": 1, "node_group": "an
 5 policy catalog	ATTACH 'options=''-c tcp_keepalives_idle=10 -c tcp_keepalives_interval=5 -c tcp_keepalives_count=3''' AS hugr_policy (TYPE postgres, SECRET "policy_catalog")
 5 policy catalog	SET GLOBAL acl_node_group = 'analytics'
 5 policy catalog	SELECT acl_use_db('hugr_policy', 'acl')
+6 engine	SET GLOBAL acl_default_doors = 'flight,quack'
 6 profile	-- each item of acl_cluster_effective() in its order: hugr_node_profile_statements()
 7 lock	SET GLOBAL allowed_configs = ['TimeZone', 'Calendar', 'acl_metadata_max_rows', 'acl_correlation_id', 'acl_traceparent', 'acl_lineage_parent', 'acl_lineage_root_parent', 'acl_lineage_job', 'operator_memory_limit', 'acl_read_buffers_per_thread', 'acl_read_free_percent', 'acl_read_max_percent', 'acl_read_warmup']
 7 lock	SET GLOBAL lock_configuration = true
@@ -400,6 +401,7 @@ SELECT step, sql FROM hugr_node_bootstrap_plan('{"version": 2, "node_group": "et
 6 engine	SET GLOBAL memory_limit = '104857MiB'
 6 engine	SET GLOBAL threads = '16'
 6 engine	SET GLOBAL max_temp_directory_size = '552960MiB'
+6 engine	SET GLOBAL acl_default_doors = 'flight,quack'
 6 profile	-- each item of acl_cluster_effective() in its order: hugr_node_profile_statements()
 7 lock	SET GLOBAL allowed_configs = ['TimeZone', 'Calendar', 'acl_metadata_max_rows', 'acl_correlation_id', 'acl_traceparent', 'acl_lineage_parent', 'acl_lineage_root_parent', 'acl_lineage_job', 'operator_memory_limit', 'acl_read_buffers_per_thread', 'acl_read_free_percent', 'acl_read_max_percent', 'acl_read_warmup']
 7 lock	SET GLOBAL lock_configuration = true
@@ -414,11 +416,34 @@ statement ok
 CREATE MACRO orchestrated_env() AS '{"HUGR_ORCHESTRATOR": "https://o", "HUGR_ORCHESTRATOR_TOKEN_FILE": "/o",
   "HUGR_IDENTITY_ASSERTION_FILE": "/a", "HUGR_FLIGHT": "grpc://localhost:1"}';
 
-# a pod that says nothing about its resources gets no engine line (DuckDB's own defaults stay)
+# a pod that says nothing about its resources gets no engine line of them (DuckDB's own defaults stay) - only the doors
+# of a role that states none (spec 078)
 query I
-SELECT count(*) FROM hugr_node_bootstrap_plan(doc_v2(), environment := orchestrated_env()) WHERE step = '6 engine';
+SELECT sql FROM hugr_node_bootstrap_plan(doc_v2(), environment := orchestrated_env()) WHERE step = '6 engine';
 ----
-0
+SET GLOBAL acl_default_doors = 'flight,quack'
+
+# spec 078: the TDS door opens last, with its certificate
+query I
+SELECT sql FROM hugr_node_bootstrap_plan(doc_v2(), environment := '{"HUGR_ORCHESTRATOR": "https://o",
+  "HUGR_ORCHESTRATOR_TOKEN_FILE": "/o", "HUGR_IDENTITY_ASSERTION_FILE": "/a", "HUGR_FLIGHT": "grpc://localhost:1",
+  "HUGR_TDS": "tds://0.0.0.0:1433", "HUGR_TDS_CERT": "/tls/tls.crt", "HUGR_TDS_KEY": "/tls/tls.key"}')
+WHERE sql LIKE 'SELECT acl%serve%';
+----
+SELECT acl_flight_serve('grpc://localhost:1')
+SELECT acl_tds_serve('tds://0.0.0.0:1433', '/tls/tls.crt', '/tls/tls.key')
+
+# ... which it always needs, on localhost too; and a certificate without the door is a mistake
+foreach tds "HUGR_TDS":"tds://localhost:1433" "HUGR_TDS":"tds://localhost:1433","HUGR_TDS_CERT":"/c" "HUGR_TDS":"tds://localhost:1433","HUGR_TDS_KEY":"/k" "HUGR_TDS_CERT":"/c","HUGR_TDS_KEY":"/k"
+
+statement error
+SELECT * FROM hugr_node_bootstrap_plan(doc_v2(), environment := '{"HUGR_ORCHESTRATOR": "https://o",
+  "HUGR_ORCHESTRATOR_TOKEN_FILE": "/o", "HUGR_IDENTITY_ASSERTION_FILE": "/a", "HUGR_FLIGHT": "grpc://localhost:1",
+  ${tds}}');
+----
+<REGEX>:.*HUGR_TDS, HUGR_TDS_CERT and HUGR_TDS_KEY go together.*
+
+endloop
 
 # spec 057: the orchestrator relays the platform's policy writes, so a node that has one reads the store only when told
 # (acl_policy_notices) - set at step 1, before step 7 locks it; a standalone node has nobody to tell it and keeps acl's
@@ -584,6 +609,7 @@ SELECT step, sql FROM hugr_node_bootstrap_plan(doc_v2(), environment := '{"HUGR_
   "HUGR_TEMP_DIRECTORY": "/spill", "HUGR_TEMP_SIZE": "600Gi"}') WHERE step = '6 engine';
 ----
 6 engine	SET GLOBAL max_temp_directory_size = '552960MiB'
+6 engine	SET GLOBAL acl_default_doors = 'flight,quack'
 
 # each document goes with its own entry
 statement error
@@ -680,6 +706,7 @@ WHERE step IN ('5 first policy', '6 engine', '6 profile') OR sql LIKE '%acl_use_
 5 first policy	ACL ADMIN MAP CLAIM 'hugr-admins' FROM CLIENT "console" TO ROLE platform_admin
 5 first policy	ACL ADMIN MAP CLAIM 'hugr-admins' FROM CLIENT "dbeaver" TO ROLE platform_admin
 5 first policy	SET GLOBAL acl_allow_anonymous_admin = false
+6 engine	SET GLOBAL acl_default_doors = 'flight,quack'
 6 profile	-- each item of acl_cluster_effective() in its order: hugr_node_profile_statements()
 
 # spec 059: a node the operator did not name carries the first policy but neither creates the schema nor writes it -

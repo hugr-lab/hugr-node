@@ -59,7 +59,8 @@ jobs:
       # the nested submodules the build compiles - not their duckdb checkouts: ours is the one used
       - name: duckdb-acl's, tresor's and acl-otel's own submodules (the quack embed, the shared contracts)
         run: |
-          git -C duckdb-acl submodule update --init --depth 1 third_party/quack duckdb-ext-common
+          git -C duckdb-acl submodule update --init --depth 1 third_party/quack duckdb-ext-common third_party/tsql
+          git -C duckdb-acl/third_party/tsql submodule update --init --depth 1 third_party/mssql-extension
           git -C tresor submodule update --init --depth 1 duckdb-ext-common
           git -C acl-otel submodule update --init --depth 1 duckdb-ext-common
 

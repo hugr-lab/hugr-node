@@ -136,6 +136,7 @@ INSERT INTO phys.main.orders VALUES (1, 'acme', 's1'), (2, 'globex', 's2');
 CREATE TABLE phys.main.huge AS SELECT i AS id FROM range(2000000) t(i);
 SELECT acl_use_db('store', 'acl', true);
 SET GLOBAL acl_allow_anonymous_admin = true;
+SET GLOBAL acl_default_doors = 'flight,quack';
 SELECT acl_define_issuer('test/idp/s', '{"url": "test/idp/s", "client": {"audiences": ["api://acl-test"], "roles_from": ["roles"], "attributes": {"tid": "tenant"}}}');
 ACL ADMIN CREATE VIRTUAL CATALOG c;
 ACL ADMIN CREATE VIRTUAL TABLE c.orders AS phys.main.orders COLUMNS (id, tenant);
