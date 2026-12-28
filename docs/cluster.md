@@ -351,7 +351,7 @@ bootstrap, but for what a client may SET on its own session (duckdb-acl spec 068
 and lineage context, a lower `acl_metadata_max_rows`), which the lock leaves open (spec 048), and what only SQL
 running as the node sets - a session script, never the client: a session's `operator_memory_limit` (spec 061) and how its
 reads share the pool, `acl_read_buffers_per_thread`, `acl_read_free_percent`, `acl_read_max_percent` and
-`acl_read_warmup` (specs 076, 077). Each node applies hot changes on its own tick and reports drain and restart changes pending
+`acl_read_warmup` (specs 076, 077), with `acl_operator_memory_limit` and `acl_flight_batch_bytes` (spec 079). Each node applies hot changes on its own tick and reports drain and restart changes pending
 in its heartbeat; the orchestrator rolls the nodes (hugr-node spec 010, hugr-platform spec 001).
 
 - **No credentials, anywhere.** A path with a credential key is refused. That covers a conninfo
@@ -407,7 +407,9 @@ in its heartbeat; the orchestrator rolls the nodes (hugr-node spec 010, hugr-pla
   `acl_flight_prepared_lifetime` (duckdb-acl spec 238), the load report's critical level `acl_node_admit_memory`,
   the share of the container's memory kept free `acl_node_memory_reserve` (duckdb-acl spec 236),
   how reads share the pool `acl_read_buffers_per_thread` / `acl_read_free_percent` / `acl_read_max_percent` /
-  `acl_read_warmup` (duckdb-acl specs 247, 248), the policy cache `acl_policy_cache_limit`, `acl_policy_settle`,
+  `acl_read_warmup` (duckdb-acl specs 247, 248, 254), what one operator of a session may hold
+  `acl_operator_memory_limit` (`auto`: the pool divided by the node's threads; duckdb-acl spec 254), the size of a Flight
+  read's batches `acl_flight_batch_bytes` (duckdb-acl spec 256), the policy cache `acl_policy_cache_limit`, `acl_policy_settle`,
   `acl_policy_memory_wait` and `acl_listing_connections` (duckdb-acl spec 249),
   `acl_alias_types` / `acl_enum_types`, `acl_lineage_namespace` / `_level`, `acl_profile_level`, the trace
   registry's limits `acl_trace_max_minutes` / `_keep_minutes` / `_max_records` / `_max_bytes`, `acl_max_acting_records` -
