@@ -304,7 +304,11 @@ as `tresor.session_audience`). `HUGR_POD_*` and `HUGR_TEMP_*` work without an or
   - reports what needs a restart or a drain: a setting that differs or was reset, an extension at another version or
     removed, a re-pointed source (to the same type too);
   - drains itself when its resource group is gone from the policy, and resumes when it is back;
-  - sends the heartbeat: its versions, the profile version it has applied, what is pending, its drift and its load.
+  - leaves its report for the heartbeat: the node's versions, the profile version it has applied, what is pending and its
+    drift.
+
+  The heartbeat goes out every interval on a thread of its own, with the last finished tick's report and the load of the
+  moment. A tick held by a slow source does not hold it back (spec 081). A tick of 10 s or more is logged with its time.
 
   A source attached by hand (`ACL NATIVE`) is never detached: it shows as drift.
 

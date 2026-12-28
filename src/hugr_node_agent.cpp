@@ -21,6 +21,7 @@
 #include "acl_session_state.hpp"
 #include "hugr_node_extension.hpp"
 #include "hugr_node_extensions.hpp"
+#include "hugr_node_heartbeat.hpp"
 #include "hugr_node_notices.hpp"
 #include "hugr_node_tick.hpp"
 #include "duckdb/common/exception.hpp"
@@ -1918,8 +1919,8 @@ struct TickState {
 	int64_t applied = -1;
 	TickTaken taken; // what this node took from the profile, with the spec it applied
 	bool self_drained = false;
-	//! the orchestrator's last heartbeat answer: drain for a scale-down (hugr-platform spec 011), and whether this
-	//! node's own drain was for it (the log when it resumes)
+	//! the orchestrator's last heartbeat answer, as this tick read it: drain for a scale-down (hugr-platform spec 011),
+	//! and whether this node's own drain was for it (the log when it resumes)
 	bool scale_down = false;
 	bool drained_for_scale_down = false;
 	std::vector<TickPending> pending;
@@ -2290,12 +2291,44 @@ string CatalogStateJson(acl::PolicyStore &store, const BootstrapDocument &docume
 	return out + "}";
 }
 
+//! spec 081: what the heartbeat says of the tick - what the last finished one left, and never the policy catalog's word
+//! read anew: a tick that waits (a source slow to attach, the catalog's database) holds no heartbeat back
+struct TickReport {
+	int64_t target = -1;
+	int64_t applied = -1;
+	std::vector<TickPending> pending;
+	bool needs_restart = false;
+	std::map<string, int64_t> drift_counts;
+	string catalog = "null";
+};
+
+//! what the tick's thread and the heartbeat's share
+struct HeartbeatState {
+	std::mutex lock;
+	TickReport report;
+	//! the orchestrator's last answer: drain for a scale-down (hugr-platform spec 011)
+	std::atomic<bool> scale_down {false};
+};
+
+TickReport ReportOf(acl::PolicyStore &store, const BootstrapDocument &document, const TickState &state) {
+	TickReport out;
+	try {
+		out.target = store.ClusterVersion();
+	} catch (std::exception &) { // NOLINT: the report says what it can
+	}
+	out.applied = state.applied;
+	out.pending = state.pending;
+	out.needs_restart = state.needs_restart;
+	out.drift_counts = state.drift_counts;
+	out.catalog = CatalogStateJson(store, document);
+	return out;
+}
+
 //! the heartbeat's body: hugr-platform spec 001's contract, and spec 017's build and catalog
-string HeartbeatBody(DatabaseInstance &db, acl::PolicyStore &store, const BootstrapDocument &document,
-                     const TickState &state) {
+string HeartbeatBody(DatabaseInstance &db, const BootstrapDocument &document, const TickReport &report) {
 	string pending = "[";
-	for (idx_t i = 0; i < state.pending.size(); i++) {
-		auto &p = state.pending[i];
+	for (idx_t i = 0; i < report.pending.size(); i++) {
+		auto &p = report.pending[i];
 		pending += (i ? "," : "") + string("{\"kind\":") + acl::JsonQuote(p.kind) +
 		           ",\"name\":" + acl::JsonQuote(p.name) + ",\"class\":" + acl::JsonQuote(p.item_class) +
 		           ",\"error\":" + acl::JsonQuote(p.error) + "}";
@@ -2303,56 +2336,76 @@ string HeartbeatBody(DatabaseInstance &db, acl::PolicyStore &store, const Bootst
 	pending += "]";
 	string drift = "{";
 	idx_t n = 0;
-	for (auto &count : state.drift_counts) {
+	for (auto &count : report.drift_counts) {
 		drift += (n++ ? "," : "") + acl::JsonQuote(count.first) + ":" + std::to_string(count.second);
 	}
 	drift += "}";
+	// the load is the moment's
 	auto load = TickQuery(db, "SELECT acl_node_load()");
 	acl::ResultRows load_rows(*load);
 	auto load_json = load_rows.Count() == 0 ? string("null") : load_rows.GetValue(0, 0).ToString();
-	int64_t target = -1;
-	try {
-		target = store.ClusterVersion();
-	} catch (std::exception &) { // NOLINT: the report says what it can
-	}
 	return "{\"node_id\":" + acl::JsonQuote(document.node_label) +
 	       ",\"image\":" + acl::JsonQuote(HugrNodeExtension().Version()) +
 	       ",\"duckdb\":" + acl::JsonQuote(DuckDB::SourceID()) +
 	       ",\"duckdb_version\":" + acl::JsonQuote(DuckDB::LibraryVersion()) +
-	       ",\"platform\":" + acl::JsonQuote(DuckDB::Platform()) + ",\"catalog\":" + CatalogStateJson(store, document) +
-	       ",\"config\":{\"target\":" + std::to_string(target) + ",\"applied\":" + std::to_string(state.applied) +
-	       ",\"needs_restart\":" + (state.needs_restart ? "true" : "false") + ",\"pending\":" + pending +
+	       ",\"platform\":" + acl::JsonQuote(DuckDB::Platform()) + ",\"catalog\":" + report.catalog +
+	       ",\"config\":{\"target\":" + std::to_string(report.target) +
+	       ",\"applied\":" + std::to_string(report.applied) +
+	       ",\"needs_restart\":" + (report.needs_restart ? "true" : "false") + ",\"pending\":" + pending +
 	       "},\"drift\":" + drift + ",\"load\":" + load_json + "}";
 }
 
-//! one tick: converge, watch the group, beat - each part on its own, so that one failing does not stop the others
+//! one heartbeat, on its own thread (spec 081)
+void Beat(DatabaseInstance &db, const AgentEnvironment &env, const BootstrapDocument &document,
+          HeartbeatState &shared) {
+	try {
+		TickReport report;
+		{
+			std::lock_guard<std::mutex> guard(shared.lock);
+			report = shared.report;
+		}
+		auto body = HeartbeatBody(db, document, report);
+		auto answer = OrchestratorRequest(db, env, "/v1/heartbeat", &body, true);
+		if (answer.status < 200 || answer.status > 299) {
+			// the status is the orchestrator's own (a 409: another pod beats as this node), never a value of ours
+			Log("the heartbeat was answered " + std::to_string(answer.status) + " - the next one is sent on time");
+		} else {
+			// what the orchestrator says now; a heartbeat it did not answer keeps the last word
+			shared.scale_down = ScaleDownOf(answer);
+		}
+	} catch (std::exception &ex) {
+		Log("the heartbeat failed (" + ErrorClassOf(ex) + ") - the next one is sent on time");
+	}
+}
+
+//! one tick: converge, watch the group, leave the heartbeat its report - each part on its own, so that one failing does
+//! not stop the others
 void Tick(DatabaseInstance &db, acl::PolicyStore &store, const AgentEnvironment &env, const BootstrapDocument &document,
-          TickState &state) {
+          TickState &state, HeartbeatState &shared) {
+	auto began = std::chrono::steady_clock::now();
+	auto seconds = [](std::chrono::steady_clock::duration d) {
+		return std::to_string(std::chrono::duration_cast<std::chrono::seconds>(d).count()) + " s";
+	};
 	try {
 		Converge(db, store, env, state);
 	} catch (std::exception &ex) {
 		Log("tick: convergence failed (" + ErrorClassOf(ex) + ") - the next tick tries again");
 	}
+	auto converged = std::chrono::steady_clock::now();
+	state.scale_down = shared.scale_down;
 	try {
 		WatchGroup(db, store, state);
 	} catch (std::exception &ex) {
 		Log("tick: the resource group could not be checked (" + ErrorClassOf(ex) + ")");
 	}
-	if (!env.Orchestrated()) {
-		return;
+	if (env.Orchestrated()) {
+		auto report = ReportOf(store, document, state);
+		std::lock_guard<std::mutex> guard(shared.lock);
+		shared.report = std::move(report);
 	}
-	try {
-		auto body = HeartbeatBody(db, store, document, state);
-		auto answer = OrchestratorRequest(db, env, "/v1/heartbeat", &body, true);
-		if (answer.status < 200 || answer.status > 299) {
-			// the status is the orchestrator's own (a 409: another pod beats as this node), never a value of ours
-			Log("tick: the heartbeat was answered " + std::to_string(answer.status) + " - the next tick sends again");
-		} else {
-			// what the orchestrator says now; a heartbeat it did not answer keeps the last word
-			state.scale_down = ScaleDownOf(answer);
-		}
-	} catch (std::exception &ex) {
-		Log("tick: the heartbeat failed (" + ErrorClassOf(ex) + ") - the next tick sends again");
+	auto took = std::chrono::steady_clock::now() - began;
+	if (took >= std::chrono::seconds(10)) {
+		Log("tick: it took " + seconds(took) + ", the profile " + seconds(converged - began) + " of it");
 	}
 }
 
@@ -2684,9 +2737,15 @@ string RunPragma(ClientContext &context, const FunctionParameters &parameters) {
 	// node as soon as it serves
 	auto interval = std::chrono::seconds(document.heartbeat_interval);
 	auto next_tick = std::chrono::steady_clock::now();
+	// spec 081: the heartbeats on a thread of their own, from the first tick's report on
+	HeartbeatState shared;
+	HeartbeatThread heartbeat(interval, [&]() { Beat(db, env, document, shared); });
 	while (g_stop_signal.load() == 0) {
 		if (std::chrono::steady_clock::now() >= next_tick) {
-			Tick(db, *store, env, document, tick);
+			Tick(db, *store, env, document, tick, shared);
+			if (env.Orchestrated()) {
+				heartbeat.Start();
+			}
 			// on the interval's own clock: a slow tick does not push every later beat back
 			next_tick += interval;
 			if (next_tick < std::chrono::steady_clock::now()) {
@@ -2696,6 +2755,7 @@ string RunPragma(ClientContext &context, const FunctionParameters &parameters) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(250));
 	}
 	auto signal_number = g_stop_signal.load();
+	heartbeat.Stop();
 	auto left = Stop(db, env);
 	if (notices) {
 		// after the doors: the sessions draining until then were still told of the platform's writes

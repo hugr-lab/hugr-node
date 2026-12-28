@@ -673,7 +673,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path != "/v1/heartbeat": return self.answer(404)
         beat = json.loads(body)
         if beat.get("node_id") != label: return self.answer(409)   # a node speaks only for itself
-        with open(beats, "a") as f: f.write(json.dumps(beat) + "\n")
+        with open(beats, "a") as f: f.write(json.dumps(dict(beat, at=time.time())) + "\n")   # spec 081: and when
         try:   # spec 045: the labels the orchestrator scales down, one per line - the others hear nothing
             down = open(overlay + ".scale-down").read().split()
         except FileNotFoundError:
@@ -860,6 +860,39 @@ for label in hugr-node-e2e-a hugr-node-e2e-b; do
 	wait_for 20 settled || fail "$label still reports pending items: $(beat "$label" 'b["config"]')"
 done
 echo "ok: a hot item failing on a node is listed there with its error's class, the rest applied; dropped, nothing waits"
+
+# spec 081: a slow script after a source holds the tick, never the heartbeats - the front seats nobody on a node whose
+# Lease ran out
+since="$(python3 -c 'import time; print(time.time())')"
+held() { # both nodes' ticks were held by the script
+	local node
+	for node in a b; do
+		grep -q "tick: it took 1[0-9] s, the profile 1[0-9] s of it" "$TMP/node-$node.log" || return 1
+	done
+}
+for try in 1 2 3; do # a tick between the two writes takes the source without its script: then with another source
+	operator_sql "ACL ADMIN CLUSTER ATTACH ':memory:' AS e2e_slow$try (TYPE duckdb);" \
+		"ACL ADMIN CLUSTER ADD SCRIPT 50_slow$try AFTER SOURCE e2e_slow$try AS 'SELECT sleep_ms(12000)';" >/dev/null
+	! wait_for 30 held || break
+done
+held || fail "the nodes' ticks were not held by the slow script"
+python3 - "$TMP/beats.jsonl" "$since" <<'PY' || fail "a node's heartbeats waited for its tick"
+import json, sys, time
+gaps = {}
+for label in ("hugr-node-e2e-a", "hugr-node-e2e-b"):
+    at = [b["at"] for b in map(json.loads, open(sys.argv[1])) if b.get("node_id") == label and b["at"] >= float(sys.argv[2])]
+    gaps[label] = max(y - x for x, y in zip([float(sys.argv[2])] + at, at + [time.time()]))
+print("the longest time without a heartbeat, s:", {label: round(gap, 1) for label, gap in gaps.items()})
+sys.exit(0 if max(gaps.values()) < 6 else 1)   # the interval is 2 s, a Lease three of them, the tick was held for 12
+PY
+for n in $(seq "$try"); do
+	operator_sql "ACL ADMIN CLUSTER DROP SCRIPT 50_slow$n;" "ACL ADMIN CLUSTER DETACH e2e_slow$n;" >/dev/null
+done
+for label in hugr-node-e2e-a hugr-node-e2e-b; do
+	settled() { [ "$(beat "$label" '[p["name"] for p in b["config"]["pending"]]')" = "[]" ]; }
+	wait_for 60 settled || fail "$label still reports pending items: $(beat "$label" 'b["config"]')"
+done
+echo "ok: a slow script held both nodes' ticks, and their heartbeats went on"
 
 # spec 035: the group's nodes attach only the sources its set names - one left out is detached, back on RESET
 operator_sql "ACL ADMIN CLUSTER ATTACH ':memory:' AS e2e_kept (TYPE duckdb);" \
