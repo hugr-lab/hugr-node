@@ -138,3 +138,10 @@ made per release has nothing to rotate, nothing to leak and no person tied to it
   v2.0.1 pin.
 - **Release assets as the repository.** Their URLs are flat (`/releases/download/<tag>/<file>`), not duckdb's
   template.
+
+## Addendum, 2026-12-28: hugr-lab's extension repository
+
+The owner: a platform takes `hugr_node` from hugr-lab's extension repository, `https://extensions.hugr-lab.com/stable`
+(hugr-lab/extensions; hugr-platform spec 024's addendum). It fetches the build of `distribution.yml` for each release tag by
+itself, so nothing changes in this repository's workflows. The Pages site stays: released charts take their pinned version
+from it, and hugr-lab's repository starts at v0.6.21.
