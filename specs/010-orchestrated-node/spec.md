@@ -176,8 +176,8 @@ too, every 15 s: the convergence and the resource group, without the heartbeat.
    - `load`: `acl_node_load()`.
 
    A heartbeat that fails is logged (an answer by its status, a 409 says another pod beats as this node; no answer by
-   its error's class) and the next tick sends again. The ticks keep the interval's own clock, so a slow one does not
-   push the later beats back. The operator counts a node lost after three intervals; the node keeps serving.
+   its error's class) and the next one is sent on time. Since spec 081 the heartbeats have a thread of their own, so a
+   slow tick does not hold them back. The operator counts a node lost after three intervals; the node keeps serving.
 
 ### Stopping
 
