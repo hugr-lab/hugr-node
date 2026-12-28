@@ -36,3 +36,9 @@ Both settings say how much memory a statement holds, not what it reads. A client
 - `test/sql/cluster/acl_cluster_profile.test`: the bundle sets both.
 - `test/sql/agent/hugr_node_bootstrap.test`: step 7's `allowed_configs`.
 - `test/e2e/bootstrap/run.sh`: a session script on a locked node sets both.
+
+## Addendum, 2026-12-28: duckdb-acl e1dec0b
+
+a2472ab has a fault of its spec 256: a Flight read that answers no rows could invalidate the node's database, and every
+later statement failed until the pod's restart. Found in the first hour of the load on EKS. e1dec0b (duckdb-acl #449) is
+the fix alone; nothing else of the node changes. duckdb-acl's own `test/e2e/flight/stream.sh` holds the check.
