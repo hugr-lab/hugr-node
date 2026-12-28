@@ -54,7 +54,7 @@ A release (a tag `v*`, spec 008) publishes `ghcr.io/hugr-lab/hugr-node:<tag>` fo
     - A file is at `hugr_node/<tag>/<duckdb>/<platform>/hugr_node.duckdb_extension.gz`, the newest release also at
       `<duckdb>/<platform>/hugr_node.duckdb_extension.gz`. The tag is the footer's version.
   - **On GitHub Pages** (spec 058): each release also publishes `hugr_node` at
-    `https://hugr-lab.github.io/hugr-node/repository`, in the same layout. The charts of hugr-platform up to
+    `https://hugr-lab.github.io/hugr-node/repository`, in the same layout. The charts of hugr-platform
     v0.2.0 take it from there. The release's assets carry the same files:
     `hugr_node-<tag>-<platform>.duckdb_extension.gz` and `hugr_node-<tag>.pem`.
     - **Its keys**: each release signs with an RSA-2048 key made in its job; only the public half is kept, and the
