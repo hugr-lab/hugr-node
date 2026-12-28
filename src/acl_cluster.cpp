@@ -1114,6 +1114,8 @@ bool ClusterBundleMaySet(const string &name) {
 	    "acl_quack_running_silence_max", "acl_quack_unread_silence_max",
 	    // spec 077: duckdb-acl 247 and 248 - how the reads share the pool
 	    "acl_read_buffers_per_thread", "acl_read_free_percent", "acl_read_max_percent", "acl_read_warmup",
+	    // spec 079: duckdb-acl 254 and 256 - what one operator of a door's session may hold, and a Flight read's batch
+	    "acl_operator_memory_limit", "acl_flight_batch_bytes",
 	    // spec 077: duckdb-acl 249 - the policy cache's size, the wait for a series of policy writes to end, a policy
 	    // read's wait for memory, the prepared listings kept
 	    "acl_policy_cache_limit", "acl_policy_settle", "acl_policy_memory_wait", "acl_listing_connections"};

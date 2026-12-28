@@ -445,6 +445,13 @@ ACL ROLE "ops_cluster" CLUSTER SET {setting} = 30 IN GROUP analytics;
 
 endloop
 
+# spec 079: ... and what one operator may hold (duckdb-acl 254), and a Flight read's batch (256)
+statement ok
+ACL ROLE "ops_cluster" CLUSTER SET acl_operator_memory_limit = 'auto' IN GROUP analytics;
+
+statement ok
+ACL ROLE "ops_cluster" CLUSTER SET acl_flight_batch_bytes = 4194304 IN GROUP analytics;
+
 # ... and the policy's cache (duckdb-acl 249)
 statement ok
 ACL ROLE "ops_cluster" CLUSTER SET acl_policy_cache_limit = '512MB' IN GROUP analytics;
