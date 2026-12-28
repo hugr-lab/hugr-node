@@ -14,6 +14,7 @@
 #   6. a session longer than its token (spec 067): a Flight client that renews its token keeps the person's secrets on
 #      both nodes, also when it renews after they ended and while a statement runs; a connection that cannot renew
 #      (quack) is told to connect again.
+#   7. what tresor keeps for a session is counted in duckdb's pool until the session ends (tresor spec 067).
 # Needs docker, go, python3, curl, openssl and the hugr_node build (build/release/duckdb, hugr_node linked in). A
 # missing tool or build is a SKIP (exit 0) on a developer's machine; CI asserts the run happened.
 #
@@ -292,6 +293,24 @@ for node in A B; do
 	says "$node" "SELECT acl_session_close('$handle')" >/dev/null
 done
 echo "ok: a person's own secret reads in their context, by an exchange (A) and by the session's own token (B)"
+
+# --- 7. what tresor keeps for a session is counted in duckdb's pool, and goes with it (tresor spec 067) ---------------
+# the EXTENSION row is the whole extension's: less what acl says it holds, the rest is tresor's
+kept="SELECT ((SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'EXTENSION') - (SELECT coalesce(sum(value), 0) FROM acl_metrics() WHERE name LIKE 'acl.%held_bytes'))::BIGINT"
+for node in A B; do
+	handles=()
+	for _ in 1 2 3; do
+		handle="$(says "$node" "SELECT acl_session_open('$alice')")"
+		[ ${#handle} -eq 32 ] || fail "node $node opened no session for alice"
+		run "$node" "ACL SESSION '$handle' SELECT 'read:' || content FROM read_text('$files/a.txt');"
+		handles+=("$handle")
+	done
+	open="$(says "$node" "$kept")"
+	[ "$open" -gt 0 ] || fail "node $node counts nothing of tresor's for three sessions: $open"
+	for handle in "${handles[@]}"; do says "$node" "SELECT acl_session_close('$handle')" >/dev/null; done
+	until_says 15 "$node" "SELECT ($kept) < $open" true
+done
+echo "ok: what tresor keeps for a session is counted in duckdb's pool until the session ends"
 
 # --- 6. a session longer than its token: 15 s tokens, a Flight client on each node, a quack client on B ---------------
 if python3 -c 'import pyarrow.flight' 2>/dev/null; then
