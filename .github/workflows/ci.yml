@@ -122,6 +122,7 @@ jobs:
         run: |
           TRESOR_SERVER_DIR=_tresor-server make test-e2e 2>&1 | tee e2e.log
           grep -q '^PASS: tresor in the cluster' e2e.log
+          grep -q '^ok: what tresor keeps for a session' e2e.log
           grep -q '^PASS: acl_otel in hugr_node' e2e.log
           grep -q '^PASS: a node bootstraps itself' e2e.log
           grep -q '^ok: a lazy source' e2e.log
