@@ -220,6 +220,22 @@ with it, and the scripts after it run once it attaches.
   - A source's server is its administrator's. Give one that nodes read or write, a DuckLake's metadata above all, the
     same three settings, and a `max_connections` for all the group's nodes: each source keeps a pool of its own on
     every node (`pg_pool_max_connections`).
+- **The pool of the policy catalog.** postgres_scanner keeps 1.5 connections a CPU for each attached catalog, at least
+  4: six on a node of 4 CPUs. Reads of the policy over that open a connection each and close it after: under a burst a
+  read then takes tens of milliseconds instead of a few. How many it needs is the group's load: a script of the
+  resource group (`docs/cluster.md`) gives the policy's catalog alone, on that group's nodes, a larger pool:
+
+  ```sql
+  ACL CLUSTER ADD SCRIPT policy_pool BEFORE SOURCES
+      AS 'FROM postgres_configure_pool(catalog_name=''hugr_policy'', max_connections=24)'
+      ON ERROR CONTINUE IN GROUP users;
+  ```
+
+  - `SET GLOBAL pg_pool_max_connections` is not the way: every PostgreSQL source attached after it gets that pool too.
+  - The server's `max_connections` has to hold the pools of all the nodes, and of the platform's other services on it.
+  - A catalog in SQL Server has 64 (`mssql_connection_limit`), fixed when it is attached: before any script runs, so a
+    script does not change it.
+
 `hugr_node_bootstrap_plan('<document>')` shows the statements a document would run, and `hugr_node_profile_statements()`
 shows the ones that apply this node's profile - both run nothing.
 
