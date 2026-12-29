@@ -410,7 +410,8 @@ in its heartbeat; the orchestrator rolls the nodes (hugr-node spec 010, hugr-pla
   `acl_read_warmup` (duckdb-acl specs 247, 248, 254), what one operator of a session may hold
   `acl_operator_memory_limit` (`auto`: the pool divided by the node's threads; duckdb-acl spec 254), the size of a Flight
   read's batches `acl_flight_batch_bytes` (duckdb-acl spec 256), the policy cache `acl_policy_cache_limit`, `acl_policy_settle`,
-  `acl_policy_memory_wait` and `acl_listing_connections` (duckdb-acl spec 249),
+  `acl_policy_memory_wait` and `acl_listing_connections` (duckdb-acl spec 249), how long a policy write that met
+  another node's commit is tried again `acl_policy_write_wait` (duckdb-acl spec 263),
   `acl_alias_types` / `acl_enum_types`, `acl_lineage_namespace` / `_level`, `acl_profile_level`, the trace
   registry's limits `acl_trace_max_minutes` / `_keep_minutes` / `_max_records` / `_max_bytes`, `acl_max_acting_records` -
   how many users one pool session acts for at once, duckdb-acl spec 223, `acl_quack_running_silence_max` /

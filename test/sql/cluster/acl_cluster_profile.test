@@ -456,7 +456,7 @@ ACL ROLE "ops_cluster" CLUSTER SET acl_flight_batch_bytes = 4194304 IN GROUP ana
 statement ok
 ACL ROLE "ops_cluster" CLUSTER SET acl_policy_cache_limit = '512MB' IN GROUP analytics;
 
-foreach setting acl_policy_settle acl_policy_memory_wait acl_listing_connections
+foreach setting acl_policy_settle acl_policy_memory_wait acl_listing_connections acl_policy_write_wait
 
 statement ok
 ACL ROLE "ops_cluster" CLUSTER SET {setting} = 30 IN GROUP analytics;
