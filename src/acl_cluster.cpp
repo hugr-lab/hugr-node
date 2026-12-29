@@ -1118,7 +1118,9 @@ bool ClusterBundleMaySet(const string &name) {
 	    "acl_operator_memory_limit", "acl_flight_batch_bytes",
 	    // spec 077: duckdb-acl 249 - the policy cache's size, the wait for a series of policy writes to end, a policy
 	    // read's wait for memory, the prepared listings kept
-	    "acl_policy_cache_limit", "acl_policy_settle", "acl_policy_memory_wait", "acl_listing_connections"};
+	    "acl_policy_cache_limit", "acl_policy_settle", "acl_policy_memory_wait", "acl_listing_connections",
+	    // spec 083: duckdb-acl 263 - how long a policy write that met another node's commit is tried again
+	    "acl_policy_write_wait"};
 	return TUNING_SETTINGS.count(name) > 0;
 }
 
