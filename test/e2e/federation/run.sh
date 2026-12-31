@@ -215,8 +215,8 @@ run B1 "SELECT acl_resume();"
 echo "ok: b1 drained - A's reads went on, its connections moved to b2 within a lifetime, b1 holds none of A's sessions"
 
 # --- 4. B at capacity -------------------------------------------------------------------------------------------------------
-# two links to B2, one connection each; then B2 seats one quack client only, and both sessions end: bb's read must
-# make a new connection, and B2 refuses it while b's connection holds the seat
+# two links to B2, one connection each; then B2 seats one quack client only, and both sessions end - their connections
+# with them (duckdb-acl spec 269), so b's next read takes the one seat: bb's must make a new connection, and B2 refuses it
 front place b2
 attach b ", POOL_SIZE 4, HEARTBEAT_TIMEOUT 3600"
 attach bb ", POOL_SIZE 4, POOL_WAIT 3, HEARTBEAT_TIMEOUT 3600"
@@ -225,6 +225,7 @@ refused="$(metric hugr.pool.refused)"
 run B2 "SET GLOBAL acl_quack_client_depth = 1024;" # 1024 slots / 1024 per client: one quack client seated
 [ "$(says B2 "SELECT count(*) FROM (SELECT unnest(regexp_extract_all(acl_sessions(), '\"id\":\"([^\"]+)\"[^}]*\"door\":\"quack\"', 1)) AS id) WHERE acl_session_kill(id)")" -ge 1 ] ||
 	fail "B2 ended none of A's sessions"
+[ "$(says A "SELECT count(*) FROM b.main.orders")" = 2 ] || fail "b does not take the one seat"
 fails A "SELECT count(*) FROM bb.main.orders;" "no connection to bb within 3 s"
 [ "$(says A "SELECT last_refusal LIKE 'acl: node at capacity%' FROM hugr_pools() WHERE catalog = 'bb'")" = true ] ||
 	fail "hugr_pools() does not show B's refusal"

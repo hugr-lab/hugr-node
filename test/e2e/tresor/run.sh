@@ -345,7 +345,7 @@ if python3 -c 'import pyarrow.flight' 2>/dev/null; then
 			fail "a session longer than its token, $1: '$2' is not '$3'"
 		}
 	}
-	over="this acl session's delegation grant has expired - connect again"
+	over="a source of this statement no longer accepts this session - connect again" # duckdb-acl spec 274: no store named
 	for node in A B; do
 		said "$node" first 'for alice$'
 		said "$node" goes-on '1$'

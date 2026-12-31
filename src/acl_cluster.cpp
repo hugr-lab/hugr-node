@@ -1120,7 +1120,11 @@ bool ClusterBundleMaySet(const string &name) {
 	    // read's wait for memory, the prepared listings kept
 	    "acl_policy_cache_limit", "acl_policy_settle", "acl_policy_memory_wait", "acl_listing_connections",
 	    // spec 083: duckdb-acl 263 - how long a policy write that met another node's commit is tried again
-	    "acl_policy_write_wait"};
+	    "acl_policy_write_wait",
+	    // spec 084: duckdb-acl 269, 270, 272 and 280 - a quack client's longest heartbeat, the calls in a user's
+	    // context at once, how long a node serves without its catalog, the unknown clients of one address
+	    "acl_quack_heartbeat_max", "acl_max_user_calls", "acl_policy_max_staleness",
+	    "acl_max_unidentified_per_address"};
 	return TUNING_SETTINGS.count(name) > 0;
 }
 

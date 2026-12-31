@@ -412,6 +412,10 @@ in its heartbeat; the orchestrator rolls the nodes (hugr-node spec 010, hugr-pla
   read's batches `acl_flight_batch_bytes` (duckdb-acl spec 256), the policy cache `acl_policy_cache_limit`, `acl_policy_settle`,
   `acl_policy_memory_wait` and `acl_listing_connections` (duckdb-acl spec 249), how long a policy write that met
   another node's commit is tried again `acl_policy_write_wait` (duckdb-acl spec 263),
+  how long a node serves on the rights it holds while the policy catalog does not answer `acl_policy_max_staleness`, the
+  calls in a user's context open at once `acl_max_user_calls`, the longest heartbeat a quack client gets
+  `acl_quack_heartbeat_max`, the unknown clients of one address `acl_max_unidentified_per_address` (duckdb-acl specs 272,
+  270, 269, 280),
   `acl_alias_types` / `acl_enum_types`, `acl_lineage_namespace` / `_level`, `acl_profile_level`, the trace
   registry's limits `acl_trace_max_minutes` / `_keep_minutes` / `_max_records` / `_max_bytes`, `acl_max_acting_records` -
   how many users one pool session acts for at once, duckdb-acl spec 223, `acl_quack_running_silence_max` /
