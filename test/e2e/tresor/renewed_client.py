@@ -22,9 +22,9 @@ def token():
             "scope": "openid"}
     with urllib.request.urlopen(TOKENS, urllib.parse.urlencode(form).encode(), timeout=20) as answer:
         body = json.load(answer)
-    if body["expires_in"] != LIFE:
+    if body["expires_in"] not in (LIFE - 1, LIFE):  # whole seconds: one less when a second ends meanwhile
         sys.exit(f"the IdP's tokens live {body['expires_in']} s, not {LIFE}")
-    return body["access_token"], time.time() + LIFE
+    return body["access_token"], time.time() + body["expires_in"]
 
 
 def varint(n):
